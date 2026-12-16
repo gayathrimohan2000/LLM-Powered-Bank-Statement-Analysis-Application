@@ -1,0 +1,60 @@
+{
+  "bank": "ICICI Bank",
+  "statement": {
+    "from": "2024-01-01",
+    "to": "2024-01-31",
+    "generated_on": "2024-02-01",
+    "opening_balance": "62000.00",
+    "closing_balance": "99299.00"
+  },
+  "customer": {
+    "name": "Priya Sharma",
+    "pan": "BCDPS5678K",
+    "email": "priya.sharma@example.com",
+    "mobile": "+91 98450 12345"
+  },
+  "account": {
+    "number": "001234567890",
+    "type": "Savings",
+    "ifsc": "ICIC0000012",
+    "branch": "Indiranagar",
+    "currency": "INR"
+  },
+  "transactions": [
+    {
+      "txnDate": "2024-01-02",
+      "remarks": "SALARY CREDIT GLOBEX CORP JAN",
+      "refNo": "SAL0102",
+      "amount": "72000.00",
+      "runningBalance": "134000.00"
+    },
+    {
+      "txnDate": "2024-01-07",
+      "remarks": "AMAZON PAY INDIA PVT LTD ORDER 402-1234567",
+      "refNo": "AMZ0107",
+      "amount": "-3000.00",
+      "runningBalance": "131000.00"
+    },
+    {
+      "txnDate": "2024-01-10",
+      "remarks": "RENT FOR FLAT 302 JAN TO LANDLORD SURESH",
+      "refNo": "RNT0110",
+      "amount": "-18000.00",
+      "runningBalance": "113000.00"
+    },
+    {
+      "txnDate": "2024-01-16",
+      "remarks": "REFUND FROM FLIPKART INTERNET ORDER OD12345",
+      "refNo": "RFD0116",
+      "amount": "1299.00",
+      "runningBalance": "114299.00"
+    },
+    {
+      "txnDate": "2024-01-21",
+      "remarks": "INCOME TAX CHALLAN 280 ITNS ADVANCE TAX",
+      "refNo": "TAX0121",
+      "amount": "-15000.00",
+      "runningBalance": "99299.00"
+    }
+  ]
+}

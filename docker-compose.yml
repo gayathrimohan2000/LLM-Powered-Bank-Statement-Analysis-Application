@@ -1,0 +1,82 @@
+name: bank-statement-ai
+
+x-backend-env: &backend-env
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+  REDIS_URL: redis://redis:6379/0
+  SECRET_KEY: ${SECRET_KEY}
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+  FINGERPRINT_KEY: ${FINGERPRINT_KEY}
+  STORAGE_DIR: /data/storage
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL}
+  DEFAULT_LLM_MODEL: ${DEFAULT_LLM_MODEL}
+  LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-300}
+  MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
+  ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-true}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080,http://localhost:5173}
+  ENVIRONMENT: ${ENVIRONMENT:-production}
+  # One worker container: every job still "running" when it starts was interrupted, so re-queue it at once.
+  # With several worker containers set this above the longest job duration (minutes).
+  STALE_JOB_MINUTES: ${STALE_JOB_MINUTES:-0}
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    ports: ["127.0.0.1:${POSTGRES_PORT:-5433}:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+
+  backend:
+    build: ./backend
+    environment: *backend-env
+    volumes: [storage:/data/storage]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    ports: ["127.0.0.1:${BACKEND_PORT:-8000}:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/api/health/live')"]
+      interval: 10s
+      retries: 30
+
+  worker:
+    build: ./backend
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "--loglevel=INFO", "--concurrency=${WORKER_CONCURRENCY:-2}", "-Q", "extraction,classification", "-B", "-s", "/tmp/celerybeat-schedule"]
+    environment: *backend-env
+    volumes: [storage:/data/storage]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on:
+      backend: {condition: service_healthy}
+
+  frontend:
+    build: ./frontend
+    ports: ["127.0.0.1:${FRONTEND_PORT:-8080}:80"]
+    depends_on: [backend]
+
+  # Optional: run Ollama in a container instead of on the host
+  #   docker compose --profile ollama up -d   and set OLLAMA_BASE_URL=http://ollama:11434
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    volumes: [ollama:/root/.ollama]
+    ports: ["127.0.0.1:11435:11434"]
+
+volumes:
+  pgdata:
+  storage:
+  ollama:

@@ -1,0 +1,151 @@
+# Bank Statement AI
+
+A standalone, offline application that reads bank statements in many formats and works out their structure with a local LLM. It stores personal, account, statement and transaction data in a normalised PostgreSQL schema and categorises every transaction. Dashboards, drill-downs, reports and a chat assistant all draw on figures the database computes; the AI never does the arithmetic.
+
+It does not use or depend on any other application. All AI inference runs on a local [Ollama](https://ollama.com) server, and no statement data leaves the machine.
+
+| Layer | Technology |
+|---|---|
+| UI | React 18, Material UI 6, Redux Toolkit, ApexCharts, Axios (Vite build, served by nginx) |
+| API | FastAPI, SQLAlchemy 2, Pydantic 2, Alembic |
+| Database | PostgreSQL 16 |
+| Background processing | Celery 5 + Redis 7 |
+| Document processing | Pandas, OpenPyXL/xlrd, PyMuPDF, Tesseract OCR, defusedxml |
+| AI | Ollama, any local model. Default: Qwen 2.5 7B Instruct. Configurable per workspace |
+| Deployment | Docker Compose |
+
+## What it does
+
+**Input formats.** Upload CSV, XLS, XLSX, JSON, XML, text PDFs, scanned PDFs (OCR) and TXT. Several files can be uploaded at once, and one file may hold several accounts or statements. Each file shows its own live status.
+
+**Statement understanding.** The LLM reads the header and a sample of rows and maps the layout: which column is the date, the debit and so on. Deterministic code then applies that mapping to every row. For unstructured text and OCR output, the LLM extracts transactions in chunks. Every value the LLM returns must appear in the source document, or it is discarded, and every result is validated with Pydantic. Missing values stay `NULL`, never invented.
+
+**Normalised storage.** One table per entity type, never one per file or person. PAN and account numbers are encrypted, and keyed fingerprints are used for matching.
+
+**Entity resolution.**
+- People are matched by PAN, then by account and name, then by name and date of birth.
+- Similar names alone only raise a review item; they are never merged automatically.
+- A masked account number is never treated as a unique identifier.
+
+**Duplicates and overlap.**
+- An identical file upload is detected.
+- Rows that overlap with an earlier statement are linked to the existing transaction rather than duplicated.
+- Weak matches go to review.
+
+**AI categorisation.**
+- Uses 23 editable categories, each with subcategories and merchant extraction.
+- The LLM returns a confidence score and a reason.
+- Each result is checked against the allowed direction, the subcategory membership and the merchant grounding.
+- Anything below the threshold goes to review. Unknown categories become suggestions for you to approve.
+- A transaction you have verified manually is never overwritten by a later AI run.
+
+**Own-account transfers.** Transfers between accounts of the same person are detected and excluded from income and expense totals.
+
+**Dashboards.**
+- Six views: consolidated, person, bank, account, statement and category.
+- Each view offers KPIs per currency and 10 charts, each with a table view.
+- The drill-down path is Category → Subcategory → Merchant → Transaction → original statement row.
+
+**AI assistant and insights.** The model turns a question into a typed, read-only query plan. The plan is executed by fixed SQL, and the model only explains the result.
+
+**Manual review.** Ten review types, each with its own actions. Every decision is written to the audit log.
+
+**Reports.** Transactions, monthly, category, income/expense and consolidated reports in Excel, CSV, JSON or PDF. Every export includes all matching rows, not one page.
+
+**Security.**
+- Role-based access with five roles, and isolation between workspaces.
+- Sensitive fields are encrypted at rest. Revealing a full PAN or account number requires the admin role and is audited.
+- Defences against prompt injection, formula injection in CSV exports, XXE in XML uploads and path traversal.
+
+## Requirements
+
+- Docker Desktop or Docker Engine with Compose v2, and at least 8 GB of memory available to Docker.
+- [Ollama](https://ollama.com/download) on the host, or the optional `ollama` compose profile.
+- RAM for the model: about 6 GB free for `qwen2.5:7b`, or about 3 GB for `qwen2.5:3b`.
+- Optional: an NVIDIA GPU. CPU-only inference works but is slow; see [docs/02-deployment.md](docs/02-deployment.md).
+
+## Install and run
+
+```bash
+# 1. Pull a model once (this is the only step that needs the internet)
+ollama pull qwen2.5:7b          # or: ollama pull qwen2.5:3b on machines with < 8 GB free RAM
+
+# 2. Create .env with freshly generated secrets (never overwrites an existing .env)
+python scripts/generate_env.py                    # default model qwen2.5:7b
+python scripts/generate_env.py --model=qwen2.5:3b # or choose the model
+
+# 3. Build and start everything (migrations run automatically)
+docker compose up -d --build
+
+# 4. Open the app and register the first user (it becomes owner of its workspace)
+#    http://localhost:8080
+```
+
+| URL | What |
+|---|---|
+| http://localhost:8080 | Web application |
+| http://localhost:8080/api/docs | Interactive OpenAPI documentation |
+| http://localhost:8080/api/health | Database, queue and LLM health |
+
+If port 8000 or 8080 is already in use, set `BACKEND_PORT` or `FRONTEND_PORT` in `.env`.
+
+**Back up `.env`.** Losing `ENCRYPTION_KEY` makes the encrypted PAN and account numbers unreadable. Changing `FINGERPRINT_KEY` breaks duplicate detection for data that already exists.
+
+After the first registration, set `ALLOW_REGISTRATION=false` and add further users under **Users & audit**.
+
+## Trying it with the sample statements
+
+`samples/` contains synthetic statements, with made-up people and numbers, that exercise every path:
+
+- CSV, XLSX, text PDF, JSON, XML and TXT
+- a scanned PDF with a masked account number
+- a USD account
+- an exact duplicate upload
+- an overlapping month
+- the same name with a different PAN
+- a joint account
+- a prompt-injection narration
+
+The expected results are in `samples/ground_truth.json`. Upload them on the **Upload** page, or run the automated evaluation:
+
+```bash
+docker compose run --rm -v "$PWD/samples:/samples:ro" -v "$PWD/docs/evaluation:/out" backend \
+  python scripts/evaluate_llm.py --base http://frontend/api --samples /samples --out /out/report.json
+```
+
+To regenerate the samples, run `docker compose run --rm -v "$PWD/samples:/samples" backend python scripts/generate_samples.py /samples`.
+
+## Tests
+
+The tests use a dedicated `bsa_test` database, created and migrated with Alembic for each run. They run Celery in eager mode and use a deterministic, test-only fake LLM, so they need no model.
+
+```bash
+docker compose up -d db redis
+docker compose run --rm -v "$PWD/backend:/app" -v "$PWD/samples:/samples:ro" backend python -m pytest tests -q
+```
+
+| Suite | Covers |
+|---|---|
+| `tests/test_units.py` (42) | Crypto, masking, amount/date parsing, header mapping, balance chain, reconciliation, every parser including real Tesseract OCR, XXE blocking, the formula-injection guard and LLM output validation |
+| `tests/test_pipeline.py` (20) | End to end through the HTTP API: every format, duplicates and overlap, person resolution, masked-account review, categorisation and the review threshold, manual verification surviving reclassification, transfers, dashboard totals checked against ground truth, currency separation, reports exporting all rows, chat, RBAC, workspace isolation, prompt injection and deletion |
+
+The fake LLM is used only by the tests. Real model quality is measured separately with `scripts/evaluate_llm.py`; see [docs/evaluation/](docs/evaluation/).
+
+## Changing the model
+
+Go to **AI settings**, pick any model installed in Ollama, and use **Test connection** and **Run benchmark** to compare accuracy, latency and memory. New jobs use the new model immediately. Every classification records the model name and version and the prompt version.
+
+**Licensing.** Check a model's licence before any commercial distribution:
+- Qwen2.5-7B-Instruct is Apache-2.0.
+- Qwen2.5-3B-Instruct is under the Qwen Research License, which is non-commercial.
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [docs/01-system-design.md](docs/01-system-design.md) | Environment evaluation, assumptions, architecture, workflow, ER diagram, folder structure |
+| [docs/02-deployment.md](docs/02-deployment.md) | Deployment, configuration, operations, backup, hardware sizing, troubleshooting |
+| [docs/03-api.md](docs/03-api.md) | API overview with request and response examples |
+| [docs/04-ai-and-prompts.md](docs/04-ai-and-prompts.md) | How the LLM is used, prompt templates, validation, safety rules |
+| [docs/05-checklists.md](docs/05-checklists.md) | Implementation and testing checklists, acceptance status, known limitations |
+| [db/schema.sql](db/schema.sql) | The generated PostgreSQL schema |

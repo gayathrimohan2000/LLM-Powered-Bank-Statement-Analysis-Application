@@ -1,0 +1,122 @@
+# Implementation and testing checklists
+
+Status as of 2026-12-15. ✅ means implemented and covered by an automated test or a recorded verification. ⚠️ means implemented with a stated limitation. ⏳ means not done yet.
+
+## 1. Implementation checklist by phase
+
+### Phase 1: design
+- ✅ Environment evaluation, assumptions, gaps, architecture, workflow, ER diagram and folder structure ([01-system-design.md](01-system-design.md))
+
+### Phase 2: database
+- ✅ 23 tables: the 13 required plus users/workspaces/members, banks, subcategories, suggestions, cache, staging, jobs, review queue, audit and benchmarks ([db/schema.sql](../db/schema.sql))
+- ✅ No table per person, bank, account or file. Composite foreign keys enforce workspace isolation and statement/account consistency at the database level
+- ✅ Alembic migration: upgrade, downgrade and upgrade round trip verified; `alembic check` reports no drift
+- ✅ Encrypted PAN, account numbers and stored files (Fernet); keyed fingerprints for matching
+
+### Phase 3: ingestion
+- ✅ CSV / XLS / XLSX / JSON / XML / text PDF / scanned PDF (Tesseract OCR) / TXT; multi-file upload; type detection by content
+- ✅ Several accounts or statements per file (sheets, JSON/XML record lists, text segments)
+- ✅ LLM structure mapping and metadata extraction with grounding checks; NULL when absent
+- ✅ Deterministic row parsing: sign conventions, Dr/Cr, continuation lines, balance-chain check, reconciliation
+- ✅ Per-file status, progress, cancel, retry (idempotent) and safe delete
+- ✅ Errors are reported per file. One bad file does not affect the others
+- ✅ Protection: XXE/DTD blocked, password-protected PDFs reported, size and count limits, path-traversal guard
+
+### Phase 4: entity resolution and duplicates
+- ✅ Person resolution: PAN, then account and name, then name and DOB; similar names only create a review
+- ✅ Masked account numbers never used as identifiers; such statements go to `account_verification` review
+- ✅ Exact duplicate file detection; overlap detection (fingerprint, strong match, weak match → review)
+- ✅ Joint accounts (several holders per account)
+
+### Phase 5: AI categorisation
+- ✅ 23 seeded categories with subcategories, editable per workspace
+- ✅ Batch LLM classification with confidence, reason, merchant and channel; validated against the taxonomy, direction and grounding
+- ✅ Review threshold; suggestions for unknown categories; keyed classification cache without narration text
+- ✅ Manual classification is never overwritten; history is kept (`is_current`)
+- ✅ Own-account transfer detection with evidence rules; uncertain cases go to review
+
+### Phase 6: analytics API
+- ✅ Consolidated / person / bank / account / statement / category views, filtered by date and currency
+- ✅ KPIs per currency; no cross-currency sums
+- ✅ Income and expenses follow category semantics; confirmed internal transfers are excluded
+- ✅ Category drill-down down to the original source rows
+- ✅ Chat: typed plan, fixed read-only SQL, explanation built only from the result
+- ✅ Insights: facts computed by SQL, narrative by the LLM
+- ✅ Reports: 5 types × 4 formats; all matching rows; CSV formula-injection guard; exports audited
+
+### Phase 7: frontend
+- ✅ 15 screens: login/registration, overview, upload, statements, persons, accounts, transactions, AI categories, insights, review, assistant, category management, reports, AI settings, users/audit/jobs
+- ✅ Charts follow one palette and fixed series order, show a legend only for two or more series, have tooltips and a table view for every chart, and support light and dark modes
+- ✅ Server-side pagination, sorting and filtering; transaction drawer with the original statement rows and classification history
+- ✅ Production build (`npm run build`), served by nginx with CSP and security headers
+- ⚠️ Verified by building, serving and checking routes, plus API tests. There is no automated browser test suite yet. Manual click-through is listed in §3
+
+### Phase 8: security and operations
+- ✅ JWT auth, bcrypt, login throttling; 5 roles with a permission map; workspace isolation (404 for non-members)
+- ✅ Reveal endpoints (full PAN or account number) are admin-only and audited; masking everywhere else
+- ✅ Audit log for uploads, deletions, reviews, classifications, settings, member changes and exports
+- ✅ Prompt-injection defence (see [04-ai-and-prompts.md](04-ai-and-prompts.md))
+- ✅ Workspace data retention (beat task every 6 hours, safe deletion, audited)
+- ✅ Stale-job recovery on worker start; Docker Compose with health checks; non-root backend container
+- ✅ Works offline after images are built and the model is pulled
+
+### Phase 9: tests, samples and documentation
+- ✅ Synthetic samples covering every format and edge case, with `ground_truth.json`
+- ✅ 62 automated tests (§2)
+- ✅ `scripts/evaluate_llm.py`: real-model evaluation against the ground truth
+- ✅ README, deployment, API, AI/prompts and checklist documents
+
+## 2. Automated test checklist (`pytest tests` → 62 passed)
+
+| Area | Tests |
+|---|---|
+| Crypto, masking, fingerprints, redaction | `test_units.py` |
+| Amount, date and Excel-serial parsing; header resolution; balance chain; reconciliation | `test_units.py` |
+| Parsers: CSV with preamble, delimiter detection, XLSX, JSON, XML (XXE blocked), text PDF, OCR PDF, TXT | `test_units.py` |
+| LLM output validation (grounding, PAN/IFSC patterns, direction, subcategory membership) | `test_units.py` |
+| Single CSV end to end; KPIs equal ground truth | `test_pipeline.py::test_01` |
+| Duplicate upload rejected | `test_02` |
+| Overlapping statement: only new rows are added | `test_03` |
+| JSON / XML joint / PDF / TXT; same name with a different PAN kept separate | `test_04` |
+| Merge with confirmation, then own-account transfer detected and excluded | `test_05` |
+| Masked scanned PDF → OCR → account verification review → finalised | `test_06` |
+| Prompt injection cannot change an amount or a category | `test_07` |
+| Multi-currency totals are never mixed | `test_08` |
+| Dashboard totals match the source data exactly | `test_09` |
+| Category drill-down | `test_10` |
+| Manual classification survives AI reclassification | `test_11` |
+| Reports export all rows | `test_12` |
+| Chat figures come from the database | `test_13` |
+| Insights | `test_14` |
+| Workspace isolation | `test_15` |
+| RBAC (viewer cannot upload or export) | `test_16` |
+| Invalid LLM output → failed file → retry recovers, idempotently | `test_17` |
+| Safe deletion keeps transactions proven elsewhere | `test_18` |
+| Retention deletes only expired files of that workspace | `test_19` |
+| Interrupted jobs are re-queued on worker start, then failed after the attempt limit | `test_20` |
+| Identical narrations grouped; generic ones never | `test_units.py` |
+| Text mode recovers amounts from the source line when the model omits them (replay of real qwen2.5:3b output) | `test_units.py` |
+
+The pipeline tests use the deterministic, test-only `FakeLLM`. They prove the system's logic and safety rules, not model quality. Model quality is measured in §4.
+
+## 3. Manual UI acceptance checklist
+
+- [ ] Register, log in and switch the light/dark theme
+- [ ] Upload all samples at once; watch per-file progress; the duplicate is flagged
+- [ ] Overview: KPIs per currency; every chart toggles to its table; clicking a category bar opens filtered transactions
+- [ ] Person / bank / account / statement views change all figures
+- [ ] AI Categories: category → subcategory → merchant → transaction → original row
+- [ ] Review: resolve one item of each type shown; the dashboard updates
+- [ ] Transactions: search, sort, filter, manual correction, re-run AI on a selection
+- [ ] Assistant: example questions answer with tables that match the dashboards
+- [ ] Reports: each type in each format opens correctly and contains all rows
+- [ ] AI settings: test connection; run benchmark; change model
+- [ ] Users: add a viewer and confirm they cannot upload, export or see the audit log
+
+## 4. Real-model evaluation
+
+See [evaluation/](evaluation/) for the full JSON report. Summary: *(filled in from the latest run below)*.
+
+## 5. Acceptance status and known limitations
+
+Production readiness is **not** claimed until the manual UI checklist (§3) has been completed and a production-grade model (qwen2.5:7b or better) has been evaluated on the target hardware.

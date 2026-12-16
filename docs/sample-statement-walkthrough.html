@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>From bank statement to database: a worked example</title>
+<style>
+  :root {
+    --bg: #f5f6fa; --surface: #fff; --text: #0f172a; --muted: #64748b; --line: #e2e8f0;
+    --j: #4f46e5; --j-bg: #eef2ff; --g: #0d9488; --g-bg: #e6f7f5; --shared: #64748b; --shared-bg: #f1f5f9;
+    --debit: #b91c1c; --credit: #047857;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 1180px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 30px; margin: 0 0 6px; letter-spacing: -.02em; }
+  h2 { font-size: 21px; margin: 44px 0 6px; display: flex; align-items: center; gap: 10px; }
+  h2 .n { width: 30px; height: 30px; border-radius: 9px; background: var(--text); color: #fff; display: grid; place-items: center; font-size: 15px; }
+  h3 { font-size: 15px; margin: 0 0 8px; }
+  p.lead { color: var(--muted); margin: 0 0 16px; max-width: 820px; }
+  .banner { background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; padding: 10px 14px; border-radius: 10px; font-size: 14px; margin: 16px 0 0; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 14px; font-size: 13px; color: var(--muted); }
+  .legend span::before { content: ""; display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; background: var(--c); }
+  .grid { display: grid; gap: 16px; }
+  .g2 { grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
+  .g3 { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+  @media (max-width: 520px) { .g2, .g3 { grid-template-columns: 1fr; } }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 16px; min-width: 0; }
+
+  /* sample statements */
+  .stmt { position: relative; overflow: hidden; border-top: 4px solid var(--c); }
+  .stmt::after { content: "SAMPLE · FICTIONAL"; position: absolute; right: -38px; top: 22px; transform: rotate(35deg);
+    background: #fde68a; color: #78350f; font-size: 10px; font-weight: 800; letter-spacing: .08em; padding: 3px 44px; }
+  .stmt .bank { font-weight: 800; font-size: 17px; }
+  .stmt .meta { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 13px; margin: 10px 0 12px; color: var(--muted); }
+  .stmt .meta b { color: var(--text); font-weight: 600; }
+  .stmt .file { font-size: 12px; color: var(--muted); }
+  .stmt .file code { background: var(--shared-bg); padding: 1px 6px; border-radius: 5px; }
+
+  .tw { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 700;
+    padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; background: #fafbfc; }
+  td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  td.num { text-align: right; white-space: nowrap; }
+  td.dr { color: var(--debit); } td.cr { color: var(--credit); }
+  tr.sum td { font-weight: 700; background: #fafbfc; }
+  th.num { text-align: right; }
+
+  /* db tables */
+  .tbl { padding: 0; overflow: hidden; }
+  .tbl header { padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
+  .tbl header h3 { margin: 0; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 14px; }
+  .tbl header p { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); }
+  tr.J td:first-child { box-shadow: inset 4px 0 var(--j); } tr.J { background: var(--j-bg); }
+  tr.G td:first-child { box-shadow: inset 4px 0 var(--g); } tr.G { background: var(--g-bg); }
+  tr.S { background: var(--shared-bg); }
+  .key { font-family: ui-monospace, Consolas, monospace; font-size: 12px; font-weight: 700; }
+  .fk { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--muted); }
+  .pill { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 99px; background: #fff; border: 1px solid var(--line); white-space: nowrap; }
+
+  /* diagram */
+  svg { width: 100%; height: auto; display: block; }
+  .box rect { fill: #fff; stroke: #cbd5e1; stroke-width: 1.5; }
+  .box.core rect { stroke: var(--text); }
+  .box text { font: 600 13px ui-monospace, Consolas, monospace; fill: var(--text); }
+  .box text.sub { font: 11px system-ui, sans-serif; fill: var(--muted); }
+  .edge { stroke: #94a3b8; stroke-width: 1.5; fill: none; }
+  .elabel { font: 11px system-ui, sans-serif; fill: var(--muted); }
+
+  /* query demo */
+  .controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #fff; }
+  .seg button { border: 0; background: none; padding: 7px 14px; font: inherit; font-size: 14px; cursor: pointer; color: var(--muted); }
+  .seg button[aria-pressed="true"] { background: var(--text); color: #fff; }
+  .seg button:focus-visible { outline: 2px solid var(--j); outline-offset: -2px; }
+  pre { background: #0f172a; color: #e2e8f0; border-radius: 10px; padding: 14px; overflow-x: auto; font-size: 13px; margin: 0; }
+  pre .k { color: #93c5fd; } pre .v { color: #fcd34d; }
+  #demoTxns tr { transition: opacity .15s; }
+  #demoTxns tr.off { opacity: .22; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 12px; }
+  .stat { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .stat small { color: var(--muted); font-size: 12px; }
+  .stat div { font-weight: 800; font-size: 19px; font-variant-numeric: tabular-nums; }
+  .note { font-size: 13px; color: var(--muted); margin-top: 10px; }
+  ul.rules { margin: 8px 0 0; padding-left: 20px; } ul.rules li { margin: 4px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>From bank statement to database: a worked example</h1>
+  <p class="lead">Two people, Jagath and Gayathi, each have an Axis Bank account and an SBI account. This page follows their statements
+    from registration to the dashboard and shows which row lands in which table, and how each screen reads it back.</p>
+  <div class="banner"><b>Sample data only.</b> Every name, account number, amount and company below is made up for this explanation.
+    These are not real statements and do not come from any bank.</div>
+  <div class="legend">
+    <span style="--c: var(--j)">Jagath's data (workspace W1)</span>
+    <span style="--c: var(--g)">Gayathi's data (workspace W2)</span>
+    <span style="--c: #94a3b8">Shared by everyone (bank names only)</span>
+  </div>
+
+  <h2><span class="n">1</span>Registration</h2>
+  <p class="lead">Signing up creates a user, a private workspace and an owner link between them. The default category list is copied into each new workspace.</p>
+  <div class="grid g3" id="regTables"></div>
+
+  <h2><span class="n">2</span>The four sample statements</h2>
+  <p class="lead">What each person uploads. In every statement, opening balance + money in − money out = closing balance, the same check the app runs.</p>
+  <div class="grid g2" id="statements"></div>
+
+  <h2><span class="n">3</span>Where each piece is stored</h2>
+  <p class="lead">Everyone's data goes into the <b>same tables</b>. No table is created per user, bank or file. Each row says whose it is
+    (<span class="key">workspace_id</span>) and what it belongs to (<span class="key">account_id</span>, <span class="key">statement_id</span>…).</p>
+  <div class="grid g2" id="dbTables"></div>
+
+  <h2><span class="n">4</span>How the tables connect</h2>
+  <p class="lead">An arrow points from a table to the table it refers to. Every table except <span class="key">banks</span> also carries
+    <span class="key">workspace_id</span>, and the database refuses any link between two different workspaces.</p>
+  <div class="card">
+    <svg viewBox="0 0 1110 470" role="img" aria-labelledby="erTitle erDesc">
+      <title id="erTitle">Table relationships</title>
+      <desc id="erDesc">users link to workspaces through workspace_members. Statements belong to an uploaded file and an account. Accounts belong to a bank.
+        Transactions belong to an account and a statement. People hold accounts through account_holders. Sources, classifications and transfer matches point to transactions.</desc>
+      <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/></marker></defs>
+      <g id="edges"></g><g id="boxes"></g>
+    </svg>
+  </div>
+
+  <h2><span class="n">5</span>How screens read the data</h2>
+  <p class="lead">Logging in decides the workspace; the bank filter narrows it further. Pick a user and a bank to see which transaction rows the query returns.</p>
+  <div class="card">
+    <div class="controls">
+      <div class="seg" role="group" aria-label="Logged-in user">
+        <button data-user="W1" aria-pressed="true">Jagath logs in</button>
+        <button data-user="W2" aria-pressed="false">Gayathi logs in</button>
+      </div>
+      <div class="seg" role="group" aria-label="Bank filter">
+        <button data-bank="" aria-pressed="true">All banks</button>
+        <button data-bank="B1" aria-pressed="false">Axis Bank</button>
+        <button data-bank="B2" aria-pressed="false">SBI</button>
+      </div>
+    </div>
+    <div class="grid g2">
+      <div>
+        <pre id="sql"></pre>
+        <div class="stats">
+          <div class="stat"><small>Rows returned</small><div id="sRows"></div></div>
+          <div class="stat"><small>Money in</small><div id="sIn"></div></div>
+          <div class="stat"><small>Money out</small><div id="sOut"></div></div>
+        </div>
+        <p class="note">The database adds these up with SQL. The AI never does the arithmetic. Own-account transfers (T3 ↔ T5) still count here as
+          money in and out; the dashboard's Income and Expenses figures leave them out.</p>
+      </div>
+      <div class="tw"><table><thead><tr><th>txn</th><th>workspace</th><th>account</th><th>description</th><th class="num">debit</th><th class="num">credit</th></tr></thead>
+        <tbody id="demoTxns"></tbody></table></div>
+    </div>
+  </div>
+
+  <h2><span class="n">6</span>The rules that keep it correct</h2>
+  <div class="card">
+    <ul class="rules">
+      <li><b>Accounts</b> are matched by the full account number, stored encrypted. Next month's Axis statement for Jagath joins account A1; it does not create a new account.</li>
+      <li><b>Masked numbers</b> (XXXX1111) are never trusted alone. Such a statement waits in Manual Review until someone links it to the right account.</li>
+      <li><b>People</b> are matched by PAN, by name + date of birth, or by name on an account they already hold. A similar name alone never merges two people.</li>
+      <li><b>Duplicate transactions</b> from overlapping statements are stored once; <span class="key">transaction_sources</span> records every statement each one appeared in.</li>
+      <li><b>Same file uploaded twice</b> is caught by its SHA-256 hash and not processed again.</li>
+      <li><b>Sharing:</b> if Jagath adds Gayathi to W1 on the Users page, she gets a <span class="key">workspace_members</span> row for W1 and they see one combined household view.</li>
+    </ul>
+  </div>
+</main>
+
+<script>
+const fmt = (v) => v == null ? "" : "₹" + v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+// ---- sample statements (fictional) ----
+const STATEMENTS = [
+  { id: "S1", ws: "W1", who: "Jagath", bank: "Axis Bank", acc: "A1", number: "9100 0000 0000 1111", file: "F1", fileName: "jagath_axis_jan.pdf",
+    period: "01 Jan 2025 – 31 Jan 2025", opening: 25000,
+    rows: [["T1", "02-01-2025", "NEFT CR / SALARY / ACME TECHNOLOGIES", null, 60000],
+           ["T2", "05-01-2025", "UPI / SWIGGY / food order", 450, null],
+           ["T3", "10-01-2025", "IMPS / to own SBI XXXX2222", 10000, null],
+           ["T4", "15-01-2025", "ACH DR / LIC PREMIUM", 3200, null]] },
+  { id: "S2", ws: "W1", who: "Jagath", bank: "State Bank of India", acc: "A2", number: "3000 0000 2222", file: "F2", fileName: "jagath_sbi_jan.xlsx",
+    period: "01 Jan 2025 – 31 Jan 2025", opening: 8000,
+    rows: [["T5", "10-01-2025", "IMPS / from own Axis XXXX1111", null, 10000],
+           ["T6", "12-01-2025", "POS / BIG BAZAAR", 2350, null],
+           ["T7", "20-01-2025", "ATM WDL / CASH", 5000, null]] },
+  { id: "S3", ws: "W2", who: "Gayathi", bank: "Axis Bank", acc: "A3", number: "9100 0000 0000 3333", file: "F3", fileName: "gayathi_axis_jan.csv",
+    period: "01 Jan 2025 – 31 Jan 2025", opening: 40000,
+    rows: [["T8", "03-01-2025", "NEFT CR / SALARY / GLOBEX LTD", null, 55000],
+           ["T9", "07-01-2025", "POS / DMART", 1200, null],
+           ["T10", "18-01-2025", "UPI / NETFLIX subscription", 649, null]] },
+  { id: "S4", ws: "W2", who: "Gayathi", bank: "State Bank of India", acc: "A4", number: "3000 0000 4444", file: "F4", fileName: "gayathi_sbi_jan.pdf",
+    period: "01 Jan 2025 – 31 Jan 2025", opening: 12500,
+    rows: [["T11", "05-01-2025", "CHQ DEP / 000123", null, 5000],
+           ["T12", "22-01-2025", "BILLPAY / ELECTRICITY", 1875, null]] },
+];
+STATEMENTS.forEach((s) => {
+  let bal = s.opening;
+  s.rows = s.rows.map(([id, d, desc, dr, cr]) => { bal = bal - (dr || 0) + (cr || 0); return { id, d, desc, dr, cr, bal }; });
+  s.closing = bal;
+  s.totalIn = s.rows.reduce((a, r) => a + (r.cr || 0), 0);
+  s.totalOut = s.rows.reduce((a, r) => a + (r.dr || 0), 0);
+});
+const CAT = { T1: "Salary", T2: "Food & Dining", T3: "Own transfer", T4: "Insurance", T5: "Own transfer", T6: "Grocery", T7: "Cash Withdrawal",
+              T8: "Salary", T9: "Grocery", T10: "Entertainment", T11: "Cash Deposit", T12: "Utilities" };
+const BANK_ID = { "Axis Bank": "B1", "State Bank of India": "B2" };
+const cls = (ws) => (ws === "W1" ? "J" : ws === "W2" ? "G" : "S");
+
+document.getElementById("statements").innerHTML = STATEMENTS.map((s) => `
+  <article class="card stmt" style="--c: var(--${s.ws === "W1" ? "j" : "g"})" aria-label="Sample ${esc(s.bank)} statement for ${esc(s.who)}">
+    <div class="bank">${esc(s.bank)}</div>
+    <div class="file">Uploaded by ${esc(s.who)} as <code>${esc(s.fileName)}</code></div>
+    <div class="meta">
+      <span>Account holder</span><b>${esc(s.who)}</b>
+      <span>Account number</span><b>${esc(s.number)}</b>
+      <span>Statement period</span><b>${esc(s.period)}</b>
+      <span>Opening balance</span><b>${fmt(s.opening)}</b>
+    </div>
+    <div class="tw"><table>
+      <thead><tr><th>Date</th><th>Narration</th><th class="num">Withdrawal</th><th class="num">Deposit</th><th class="num">Balance</th></tr></thead>
+      <tbody>${s.rows.map((r) => `<tr><td>${r.d}</td><td>${esc(r.desc)}</td><td class="num dr">${fmt(r.dr)}</td><td class="num cr">${fmt(r.cr)}</td><td class="num">${fmt(r.bal)}</td></tr>`).join("")}
+        <tr class="sum"><td colspan="2">Closing balance</td><td class="num dr">${fmt(s.totalOut)}</td><td class="num cr">${fmt(s.totalIn)}</td><td class="num">${fmt(s.closing)}</td></tr>
+      </tbody></table></div>
+  </article>`).join("");
+
+// ---- database tables ----
+function tableCard(name, desc, cols, rows) {
+  return `<section class="card tbl"><header><h3>${name}</h3><p>${desc}</p></header><div class="tw"><table>
+    <thead><tr>${cols.map((c) => `<th>${c}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map((r) => `<tr class="${r.c}">${r.v.map((v) => `<td>${v}</td>`).join("")}</tr>`).join("")}</tbody></table></div></section>`;
+}
+const k = (s) => `<span class="key">${s}</span>`;
+const f = (s) => `<span class="fk">${s}</span>`;
+
+document.getElementById("regTables").innerHTML = [
+  tableCard("users", "One row per login. Only a password hash is stored.", ["user_id", "full_name", "password"],
+    [{ c: "J", v: [k("U1"), "Jagath", "bcrypt hash"] }, { c: "G", v: [k("U2"), "Gayathi", "bcrypt hash"] }]),
+  tableCard("workspaces", "A private data area. Every data row carries its workspace_id.", ["workspace_id", "name", "created_by"],
+    [{ c: "J", v: [k("W1"), "Jagath's workspace", f("U1")] }, { c: "G", v: [k("W2"), "Gayathi's workspace", f("U2")] }]),
+  tableCard("workspace_members", "Who may open which workspace, and with what role.", ["workspace_id", "user_id", "role"],
+    [{ c: "J", v: [f("W1"), f("U1"), "owner"] }, { c: "G", v: [f("W2"), f("U2"), "owner"] }]),
+].join("");
+
+const allTx = STATEMENTS.flatMap((s) => s.rows.map((r) => ({ ...r, s })));
+document.getElementById("dbTables").innerHTML = [
+  tableCard("banks", "Shared list of bank names. Both people's Axis files point to the same B1.", ["bank_id", "bank_name"],
+    [{ c: "S", v: [k("B1"), "Axis Bank"] }, { c: "S", v: [k("B2"), "State Bank of India"] }]),
+  tableCard("bank_accounts", "One row per real account. The number is encrypted; a keyed fingerprint is used for matching.",
+    ["account_id", "workspace_id", "bank_id", "number", "last4"],
+    STATEMENTS.map((s) => ({ c: cls(s.ws), v: [k(s.acc), f(s.ws), f(BANK_ID[s.bank]), "encrypted", s.number.slice(-4)] }))),
+  tableCard("personal_information", "People found on the statements. PAN, if printed, is encrypted.", ["person_id", "workspace_id", "full_name"],
+    [{ c: "J", v: [k("P1"), f("W1"), "Jagath"] }, { c: "G", v: [k("P2"), f("W2"), "Gayathi"] }]),
+  tableCard("account_holders", "Links people to accounts. Jagath is one person who holds two accounts.", ["person_id", "account_id", "ownership"],
+    STATEMENTS.map((s) => ({ c: cls(s.ws), v: [f(s.ws === "W1" ? "P1" : "P2"), f(s.acc), "primary"] }))),
+  tableCard("uploaded_files", "One row per upload, with a SHA-256 hash to catch the same file uploaded twice.", ["file_id", "workspace_id", "file_name", "status"],
+    STATEMENTS.map((s) => ({ c: cls(s.ws), v: [k(s.file), f(s.ws), esc(s.fileName), "completed"] }))),
+  tableCard("bank_statements", "One row per statement period: which account, which file, printed balances, balance check.",
+    ["statement_id", "account_id", "file_id", "opening", "closing", "check"],
+    STATEMENTS.map((s) => ({ c: cls(s.ws), v: [k(s.id), f(s.acc), f(s.file), fmt(s.opening), fmt(s.closing), `<span class="pill">balanced</span>`] }))),
+  tableCard("transactions", "Everyone's transactions in one table, each tagged with workspace, account and statement. Amounts are never changed.",
+    ["txn_id", "workspace", "account", "statement", "date", "debit", "credit"],
+    allTx.map((t) => ({ c: cls(t.s.ws), v: [k(t.id), f(t.s.ws), f(t.s.acc), f(t.s.id), t.d, t.dr ? `<span style="color:var(--debit)">${fmt(t.dr)}</span>` : "", t.cr ? `<span style="color:var(--credit)">${fmt(t.cr)}</span>` : ""] }))),
+  tableCard("transaction_sources", "Where each transaction came from: the statement, its row, and the original cells as uploaded.",
+    ["txn_id", "statement_id", "row", "match_type"],
+    allTx.slice(0, 4).map((t, i) => ({ c: cls(t.s.ws), v: [f(t.id), f(t.s.id), i + 1, "original"] })).concat([{ c: "", v: ["…", "", "", "one row per transaction"] }])),
+  tableCard("transaction_classifications", "The AI's category, checked by code. Your manual corrections are never overwritten.",
+    ["txn_id", "category", "set by"],
+    allTx.map((t) => ({ c: cls(t.s.ws), v: [f(t.id), esc(CAT[t.id]), "AI"] }))),
+  tableCard("transfer_matches", "Jagath moved money between his own accounts, so the two legs are paired and left out of income and expenses.",
+    ["debit_txn", "credit_txn", "amount", "status"],
+    [{ c: "J", v: [f("T3 (Axis)"), f("T5 (SBI)"), fmt(10000), "confirmed"] }]),
+].join("");
+
+// ---- relationship diagram ----
+const B = {
+  users: [20, 20, "users"], workspace_members: [320, 20, "workspace_members"], workspaces: [620, 20, "workspaces"],
+  uploaded_files: [20, 150, "uploaded_files"], bank_statements: [320, 150, "bank_statements"], bank_accounts: [620, 150, "bank_accounts"], banks: [900, 150, "banks"],
+  transaction_sources: [20, 280, "transaction_sources"], transactions: [320, 280, "transactions"], account_holders: [620, 280, "account_holders"], personal_information: [900, 280, "personal_information"],
+  transaction_classifications: [150, 400, "transaction_classifications"], transfer_matches: [490, 400, "transfer_matches"],
+};
+const W = 196, H = 46;
+const SUB = { workspaces: "owns every data row", banks: "shared, names only", transactions: "one table for everyone", bank_accounts: "number encrypted" };
+const core = new Set(["transactions", "bank_accounts", "bank_statements", "workspaces"]);
+const c = (n) => [B[n][0] + W / 2, B[n][1] + H / 2];
+function anchor(from, to) { // point on box edge toward the other box
+  const [x1, y1] = c(from), [x2, y2] = c(to), dx = x2 - x1, dy = y2 - y1;
+  const s = Math.min((W / 2) / Math.abs(dx || 1e-9), (H / 2) / Math.abs(dy || 1e-9));
+  return [x1 + dx * s, y1 + dy * s];
+}
+const EDGES = [
+  ["workspace_members", "users", "user_id"], ["workspace_members", "workspaces", "workspace_id"],
+  ["bank_statements", "uploaded_files", "file_id"], ["bank_statements", "bank_accounts", "account_id"], ["bank_accounts", "banks", "bank_id"],
+  ["transactions", "bank_statements", "statement_id"], ["transactions", "bank_accounts", "account_id"],
+  ["transaction_sources", "transactions", "transaction_id"], ["transaction_sources", "bank_statements", "statement_id"],
+  ["account_holders", "bank_accounts", "account_id"], ["account_holders", "personal_information", "person_id"],
+  ["transaction_classifications", "transactions", "transaction_id"], ["transfer_matches", "transactions", "debit / credit txn"],
+];
+document.getElementById("edges").innerHTML = EDGES.map(([a, b, lbl]) => {
+  const [x1, y1] = anchor(a, b), [x2, y2] = anchor(b, a);
+  const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+  return `<line class="edge" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" marker-end="url(#arr)"/>
+    <text class="elabel" x="${mx}" y="${my - 5}" text-anchor="middle">${lbl}</text>`;
+}).join("");
+document.getElementById("boxes").innerHTML = Object.entries(B).map(([key, [x, y, name]]) => `
+  <g class="box ${core.has(key) ? "core" : ""}"><rect x="${x}" y="${y}" width="${W}" height="${H}" rx="9"/>
+  <text x="${x + 12}" y="${y + (SUB[key] ? 20 : 28)}">${name}</text>${SUB[key] ? `<text class="sub" x="${x + 12}" y="${y + 36}">${SUB[key]}</text>` : ""}</g>`).join("");
+
+// ---- query demo ----
+const state = { ws: "W1", bank: "" };
+const tbody = document.getElementById("demoTxns");
+tbody.innerHTML = allTx.map((t) => `<tr class="${cls(t.s.ws)}" data-ws="${t.s.ws}" data-bank="${BANK_ID[t.s.bank]}" data-dr="${t.dr || 0}" data-cr="${t.cr || 0}">
+  <td>${k(t.id)}</td><td>${f(t.s.ws)}</td><td>${f(t.s.acc)} · ${t.s.bank === "Axis Bank" ? "Axis" : "SBI"}</td><td>${esc(t.desc)}</td>
+  <td class="num dr">${fmt(t.dr)}</td><td class="num cr">${fmt(t.cr)}</td></tr>`).join("");
+function render() {
+  let n = 0, inn = 0, out = 0;
+  tbody.querySelectorAll("tr").forEach((tr) => {
+    const on = tr.dataset.ws === state.ws && (!state.bank || tr.dataset.bank === state.bank);
+    tr.classList.toggle("off", !on);
+    if (on) { n++; inn += +tr.dataset.cr; out += +tr.dataset.dr; }
+  });
+  document.getElementById("sRows").textContent = n;
+  document.getElementById("sIn").textContent = fmt(inn);
+  document.getElementById("sOut").textContent = fmt(out);
+  document.getElementById("sql").innerHTML =
+`<span class="k">SELECT</span> t.*  <span class="k">FROM</span> transactions t
+<span class="k">JOIN</span> bank_accounts a <span class="k">ON</span> a.account_id = t.account_id
+<span class="k">WHERE</span> t.workspace_id = <span class="v">'${state.ws}'</span>   -- from ${state.ws === "W1" ? "Jagath" : "Gayathi"}'s login${state.bank ? `
+  <span class="k">AND</span> a.bank_id = <span class="v">'${state.bank}'</span>        -- bank filter: ${state.bank === "B1" ? "Axis Bank" : "SBI"}` : ""};`;
+}
+document.querySelectorAll("[data-user]").forEach((b) => b.addEventListener("click", () => {
+  state.ws = b.dataset.user;
+  document.querySelectorAll("[data-user]").forEach((x) => x.setAttribute("aria-pressed", x === b));
+  render();
+}));
+document.querySelectorAll("[data-bank]").forEach((b) => b.addEventListener("click", () => {
+  state.bank = b.dataset.bank;
+  document.querySelectorAll("[data-bank]").forEach((x) => x.setAttribute("aria-pressed", x === b));
+  render();
+}));
+render();
+</script>
+</body>
+</html>

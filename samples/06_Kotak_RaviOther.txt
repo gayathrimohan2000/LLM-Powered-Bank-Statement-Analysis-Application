@@ -1,0 +1,17 @@
+KOTAK MAHINDRA BANK LIMITED
+STATEMENT OF ACCOUNT
+Name      : RAVI KUMAR
+PAN       : AQZPK9876L
+Address   : 44 Anna Salai, Chennai 600002
+Account No: 2311456789   IFSC: KKBK0000456   Currency: INR
+Period    : 01 Jan 2024 to 31 Jan 2024
+Opening Balance: 8,000.00
+
+Date        Description                           Withdrawal     Deposit       Balance
+--------------------------------------------------------------------------------------
+03 Jan 2024 UPI/ZOMATO ORDER/zomato@kotak             560.00                  7,440.00
+08 Jan 2024 SALARY INITECH SOLUTIONS JAN                       40,000.00     47,440.00
+18 Jan 2024 JIO PREPAID RECHARGE                      719.00                 46,721.00
+--------------------------------------------------------------------------------------
+Closing Balance: 46,721.00
+End of statement
