@@ -18,9 +18,9 @@ from app.services.classification import ai_settings, classify_transactions, pend
 from app.services.extraction.document import ExtractionError
 from app.services.extraction.parsers import extract_document
 from app.services.ingestion import NeedsReview, file_status_rollup, finalize_segment, set_staging_entities, staging_entities
-from app.services.llm import prompts
-from app.services.llm.client import LLMError, get_llm
-from app.services.llm.schemas import PersonMatchJudgement
+from app.services import duplicates, relationships
+from app.services.llm.client import LLMError
+from app.services.llm.prompt_manager import get_prompt_manager
 from app.services.review_queue import create_review
 from app.services.transfers import detect_transfers
 from app.services.understanding import SegmentResult, understand_segment
@@ -53,6 +53,7 @@ def _upsert_staging(db: Session, file: UploadedFile, res: SegmentResult) -> Extr
     st.transaction_count = len(res.transactions)
     st.skipped_rows, st.validation_errors, st.warnings = res.skipped[:500] or None, res.errors[:500] or None, res.warnings or None
     set_staging_entities(st, res.entities or {"holders": [], "account": {}})
+    st.ai_provenance = res.provenance or None
     db.flush()
     return st
 
@@ -83,7 +84,7 @@ def run_extraction(db: Session, job_id) -> list:
         file.page_count, file.ocr_used = doc.page_count, doc.ocr_used
         job.total_records = len(doc.segments)
         progress(f"Read {len(doc.segments)} section(s){' using OCR' if doc.ocr_used else ''}")
-        llm = get_llm(db, file.workspace_id)
+        pm = get_prompt_manager(db, file.workspace_id)
         settings = ai_settings(db, file.workspace_id)
         chunk = settings.chunk_size_lines if settings else 40
         done_segments = set(db.scalars(select(ExtractionStaging.segment_index).where(
@@ -97,7 +98,7 @@ def run_extraction(db: Session, job_id) -> list:
                 raise Cancelled()
             file.processing_status = "understanding"
             db.commit()
-            res = understand_segment(llm, segment, file.file_name, chunk_size=chunk, progress=progress,
+            res = understand_segment(pm, segment, file.file_name, chunk_size=chunk, progress=progress,
                                      cancelled=lambda: _is_cancelled(db, job))
             res.warnings = doc.warnings + res.warnings
             file.processing_status = "validating"
@@ -114,12 +115,19 @@ def run_extraction(db: Session, job_id) -> list:
                               ai_result={"structure": res.structure}, priority=20)
                 db.commit()
                 continue
+            progress(f"{segment.label}: checking people and accounts against the workspace")
+            st.relationship_suggestions = relationships.suggest(db, pm, file.workspace_id, staging_entities(st))
+            if st.relationship_suggestions and st.relationship_suggestions.get("prompt"):
+                st.ai_provenance = {**(st.ai_provenance or {}), "relationship_identification": st.relationship_suggestions["prompt"]}
             file.processing_status = "finalizing"
             db.commit()
             try:
                 outcome = finalize_segment(db, st)
                 db.commit()
                 statements.append(outcome.statement.statement_id)
+                if outcome.duplicate_review_id:
+                    progress(f"{segment.label}: judging possible duplicate transactions")
+                    duplicates.judge_review(db, pm, outcome.duplicate_review_id)
                 progress(f"{segment.label}: {outcome.new_transactions} new, {outcome.duplicate_transactions} already known")
             except NeedsReview as nr:
                 db.rollback()
@@ -130,7 +138,8 @@ def run_extraction(db: Session, job_id) -> list:
                               entity_id=st.staging_id, file_id=file.file_id, staging_id=st.staging_id,
                               source_data={**nr.source_data, "holders": [h.get("full_name") for h in ent.get("holders", [])],
                                            "period": st.statement_info, "transaction_count": st.transaction_count},
-                              ai_result={"account": {**ent.get("account", {}), "account_number": mask(ent.get("account", {}).get("account_number"))}},
+                              ai_result={"account": {**ent.get("account", {}), "account_number": mask(ent.get("account", {}).get("account_number"))},
+                                         "suggested_account": (st.relationship_suggestions or {}).get("account")},
                               priority=10)
                 db.commit()
 
@@ -175,26 +184,6 @@ def run_extraction(db: Session, job_id) -> list:
     return statements
 
 
-def enrich_person_reviews(db: Session, llm, ws) -> None:
-    """Attach an LLM opinion to open possible-duplicate-person reviews (never merges anything)."""
-    items = db.scalars(select(ManualReviewItem).where(ManualReviewItem.workspace_id == ws, ManualReviewItem.status == "pending",
-                                                      ManualReviewItem.review_type == "possible_duplicate_person",
-                                                      ManualReviewItem.ai_result.is_(None)))
-    for item in items:
-        sd = item.source_data or {}
-        opinions = {}
-        for cand in sd.get("candidates", []):
-            try:
-                res = llm.structured(prompts.PERSON_MATCH_SYSTEM, prompts.data_block({
-                    "name_a": sd.get("new_name"), "name_b": cand.get("name"), "same_date_of_birth": cand.get("same_dob"),
-                    "both_have_different_pan": cand.get("both_have_pan")}), PersonMatchJudgement)
-                opinions[cand["person_id"]] = res.data.model_dump()
-            except LLMError:
-                opinions[cand["person_id"]] = {"verdict": "unclear", "reason": "LLM unavailable"}
-        item.ai_result = {"opinions": opinions}
-    db.commit()
-
-
 def run_classification(db: Session, job_id) -> None:
     job = db.get(ProcessingJob, job_id)
     if job.job_status in ("completed", "cancelled"):
@@ -206,7 +195,7 @@ def run_classification(db: Session, job_id) -> None:
     db.commit()
     ws = job.workspace_id
     try:
-        llm = get_llm(db, ws)
+        pm = get_prompt_manager(db, ws)
         if file:
             stmt_ids = list(db.scalars(select(BankStatement.statement_id).where(BankStatement.file_id == file.file_id)))
             txns = [t for sid in stmt_ids for t in pending_transactions(db, ws, statement_id=sid)]
@@ -222,11 +211,11 @@ def run_classification(db: Session, job_id) -> None:
             job.progress_message = f"Categorised {done}/{total}"
             db.commit()
 
-        stats = classify_transactions(db, llm, ws, txns, progress=progress, cancelled=lambda: _is_cancelled(db, job))
+        stats = classify_transactions(db, pm, ws, txns, progress=progress, cancelled=lambda: _is_cancelled(db, job))
         job.progress_message = f"Cache {stats['cache']}, AI {stats['ai']}, review {stats['review']}, failed {stats['failed']}; detecting transfers"
         db.commit()
-        tstats = detect_transfers(db, llm, ws)
-        enrich_person_reviews(db, llm, ws)
+        tstats = detect_transfers(db, pm, ws)
+        relationships.enrich_person_reviews(db, pm, ws)
         job.job_status = "completed" if stats["failed"] == 0 else "partial"
         job.progress_message = (f"Categorised {stats['total'] - stats['failed']}/{stats['total']} "
                                 f"(cache {stats['cache']}, review {stats['review']}); transfers confirmed {tstats['confirmed']}, "

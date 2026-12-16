@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import PageIcon from "@mui/icons-material/PsychologyRounded";
 import {
-  Alert, Box, Button, Chip, FormControlLabel, Grid2 as Grid, MenuItem, Paper, Stack, Switch, Table, TableBody, TableCell, TableHead, TableRow,
-  TextField, Typography,
+  Alert, Box, Button, Chip, FormControlLabel, Grid2 as Grid, MenuItem, Paper, Stack, Switch, Tab, Table, TableBody, TableCell, TableHead, TableRow,
+  Tabs, TextField, Typography,
 } from "@mui/material";
 import api, { errorText } from "../api/client";
 import { ErrorAlert, Loading, PageHeader, useApi } from "../components/common";
+import PromptManagement from "../components/PromptManagement";
 import { datetime } from "../utils/format";
 
 const FIELDS = [
@@ -27,12 +28,13 @@ export default function AISettings() {
   const [form, setForm] = useState(null);
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(null);
+  const [tab, setTab] = useState("model");
   useEffect(() => { if (data) setForm({ ...data }); }, [data]);
 
   const save = async () => {
     setBusy("save");
     try {
-      const body = { model_name: form.model_name, enable_cache: form.enable_cache };
+      const body = { model_name: form.model_name, enable_cache: form.enable_cache, prompt_engine: form.prompt_engine || "json" };
       FIELDS.forEach(([k]) => { body[k] = Number(form[k]); });
       await api.put("/settings/ai", body);
       setMsg({ type: "success", text: "Settings saved. New jobs use them immediately." });
@@ -47,7 +49,7 @@ export default function AISettings() {
     setBusy("test");
     try {
       const r = await api.post("/settings/ai/test");
-      setMsg(r.data.ok ? { type: "success", text: `${r.data.model} answered in ${r.data.latency_ms} ms: “${r.data.reply}”` } : { type: "error", text: r.data.error });
+      setMsg(r.data.ok ? { type: "success", text: `${r.data.model} answered in ${r.data.latency_ms} ms using ${r.data.prompt_version || "prompt"}: “${r.data.reply}”` } : { type: "error", text: r.data.error });
       reloadModels(true);
     } catch (e) {
       setMsg({ type: "error", text: errorText(e) });
@@ -72,8 +74,13 @@ export default function AISettings() {
     <>
       <PageHeader icon={<PageIcon />} title="AI model settings" subtitle="All inference runs on the local Ollama server. No statement data leaves this machine." />
       <ErrorAlert error={error} />
-      {msg && <Alert severity={msg.type} onClose={() => setMsg(null)} sx={{ mb: 2 }}>{msg.text}</Alert>}
-      <Grid container spacing={2}>
+      <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 2 }}>
+        <Tab value="model" label="Model" />
+        <Tab value="prompts" label="Prompts" />
+      </Tabs>
+      {tab === "prompts" && <PromptManagement />}
+      {tab === "model" && msg && <Alert severity={msg.type} onClose={() => setMsg(null)} sx={{ mb: 2 }}>{msg.text}</Alert>}
+      {tab === "model" && <Grid container spacing={2}>
         <Grid size={{ xs: 12, lg: 7 }}>
           <Paper sx={{ p: 2 }}>
             {loading || !form ? <Loading /> : (
@@ -94,6 +101,12 @@ export default function AISettings() {
                       onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
                   ))}
                 </Box>
+                <TextField select label="Prompt engine" value={form.prompt_engine || "json"}
+                  onChange={(e) => setForm({ ...form, prompt_engine: e.target.value })}
+                  helperText="Structured JSON prompts (default, editable in the Prompts tab). The legacy text prompts are kept only for A/B comparison.">
+                  <MenuItem value="json">Structured JSON prompts</MenuItem>
+                  <MenuItem value="legacy_text">Legacy text prompts (comparison baseline)</MenuItem>
+                </TextField>
                 <FormControlLabel control={<Switch checked={!!form.enable_cache} onChange={(e) => setForm({ ...form, enable_cache: e.target.checked })} />}
                   label="Reuse confident classifications for identical narrations (keyed hash cache; narrations are not stored)" />
                 <Stack direction="row" spacing={1}>
@@ -143,7 +156,7 @@ export default function AISettings() {
             )}
           </Paper>
         </Grid>
-      </Grid>
+      </Grid>}
     </>
   );
 }

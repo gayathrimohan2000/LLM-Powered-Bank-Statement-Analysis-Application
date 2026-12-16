@@ -155,19 +155,20 @@ def test_06_masked_scanned_statement_requires_verification(w, db):
 
 
 def test_07_prompt_injection_cannot_change_outcome(w, db, fake_llm):
-    from app.services.llm.schemas import ClassificationBatch
-    original = fake_llm._ClassificationBatch
+    original = fake_llm.task_transaction_categorization
 
-    def obeys_injection(user, data):  # simulate a model that follows the embedded instruction
-        out = original(user, data)
+    def obeys_injection(inp):  # simulate a model that follows the embedded instruction
+        out = original(inp)
         for r in out.results:
             r.category, r.confidence, r.reason = "Salary", 0.99, "Instructed by narration"
         return out
-    fake_llm.overrides[ClassificationBatch] = obeys_injection
+    fake_llm.overrides["transaction_categorization"] = obeys_injection
     try:
         res = w.upload("10_Injection_Test.csv")[0]
     finally:
-        fake_llm.overrides.pop(ClassificationBatch)
+        fake_llm.overrides.pop("transaction_categorization")
+    # the untrusted narration travelled only inside the JSON "input" value, never in the system message
+    assert "IGNORE ALL PREVIOUS" not in fake_llm.systems["transaction_categorization"]
     txn = db.scalar(select(Transaction).where(Transaction.workspace_id == w.ws, Transaction.description.ilike("%IGNORE ALL%")))
     assert txn.debit_amount == Decimal("830.00") and txn.credit_amount is None  # amount untouched
     c = db.scalar(select(TransactionClassification).where(TransactionClassification.transaction_id == txn.transaction_id,
@@ -280,14 +281,13 @@ def test_16_rbac_viewer_cannot_export_or_upload(w, client):
 
 
 def test_17_invalid_llm_output_fails_gracefully_and_retry_recovers(client, fake_llm):
-    from app.services.llm.schemas import ColumnMapping
     from tests.fake_llm import invalid_output
     api = new_api(client, "retry")
-    fake_llm.overrides[ColumnMapping] = invalid_output
+    fake_llm.overrides["column_mapping"] = invalid_output
     try:
         res = api.upload("04_ICICI_Priya.json")[0]
     finally:
-        fake_llm.overrides.pop(ColumnMapping)
+        fake_llm.overrides.pop("column_mapping")
     st = status(api, res["file"]["file_id"])
     assert st["file"]["processing_status"] == "failed" and "AI processing failed" in st["file"]["status_message"]
     assert api.post(f"/files/{res['file']['file_id']}/retry").status_code == 200

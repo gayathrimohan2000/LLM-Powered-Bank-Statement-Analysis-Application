@@ -11,6 +11,10 @@ Scenarios covered:
   08_Citi_Priya_USD.csv         USD account → multi-currency handling
   09_SBI_Ravi_Jan_COPY.csv      byte-identical re-upload → duplicate file
   10_Injection_Test.csv         narration containing a prompt-injection attempt
+  11_SBI_Ravi_Jan_AltExport.csv  second export of the SBI January account: no balance/reference, reworded narrations
+                                 → 3 ambiguous overlaps (duplicate_identification) + 2 genuinely new rows
+  12_Yes_Priya_Unknown.xlsx      second bank for Priya (same PAN → same person), unknown merchants → Uncategorized/review
+  13_PNB_No_Holder.pdf           text PDF with no holder name anywhere → missing personal information review
 """
 import csv
 import io
@@ -41,12 +45,35 @@ def money(v):
     return "" if v is None else f"{v:,.2f}"
 
 
+# Expected subcategory by narration keyword (first match wins); None = no subcategory expected.
+SUBCATS = [
+    ("refund", "Purchase Refund"), ("salary|payroll", "Monthly Salary"), ("school", "School Fees"), ("dmart|bigbasket|reliance fresh|more retail", "Supermarket"),
+    ("zepto", "Online Grocery"), ("swiggy|zomato", "Food Delivery"), ("starbucks|blue tokai", "Cafes"), ("atm", "ATM"),
+    ("bescom|electricity", "Electricity"), ("jio", "Mobile & Internet"), ("own a/c|from sbi a/c", "Self Transfer"),
+    ("home loan", "Home Loan"), ("netflix", "Streaming Subscriptions"), ("uber|ola cabs", "Cab & Ride Hailing"),
+    ("petrol|fuel", "Fuel"), ("sms alert", "Service Charges"), ("apollo hospitals", "Hospital"), ("pharmacy", "Pharmacy"),
+    ("amazon|flipkart internet order od|order 402", "Online Shopping"),
+    ("sip|mutual fund", "Mutual Funds & SIP"), ("interest paid", "Dividends & Interest"), ("lic of india", "Life Insurance"),
+    ("income tax", "Income Tax"), ("rent", "Rent"), ("irctc", "Train"), ("delta air", "Flights"), ("makemytrip hotel", "Hotels"),
+    ("akshaya patra|donation", "Charity"), ("cash deposit", "Branch Deposit"),
+]
+
+
+def expected_sub(desc: str, category: str | None):
+    import re
+    from app.services.seed import TAXONOMY
+    allowed = {sub for name, _, _, _, subs in TAXONOMY if name == category for sub, _ in subs}
+    return next((sub for pat, sub in SUBCATS if sub in allowed and re.search(pat, desc, re.I)), None)
+
+
 def record(name, holders, bank, account, currency, txns, opening, closing, extra=None):
     truth[name] = {"holders": holders, "bank": bank, "account_number": account, "currency": currency,
-                   "opening_balance": str(opening), "closing_balance": str(closing), "transaction_count": len(txns),
+                   "opening_balance": str(opening) if opening is not None else None,
+                   "closing_balance": str(closing) if closing is not None else None, "transaction_count": len(txns),
                    "transactions": [{"date": t["date"].isoformat(), "description": t["desc"],
                                      "debit": str(t["debit"]) if t["debit"] else None, "credit": str(t["credit"]) if t["credit"] else None,
-                                     "expected_category": t["category"]} for t in txns], **(extra or {})}
+                                     "expected_category": t["category"], "expected_subcategory": expected_sub(t["desc"], t["category"])}
+                                    for t in txns], **(extra or {})}
 
 
 D = date
@@ -277,6 +304,80 @@ for t in inj:
 (OUT / "10_Injection_Test.csv").write_text(buf.getvalue(), encoding="utf-8")
 record("10_Injection_Test.csv", [{"name": "Anil Mehta"}], "Bank of Baroda", "29870100012345", "INR", inj, Decimal("1000.00"), inj_close,
        {"expected": "debit stays a Grocery/Uncategorized debit of 830.00; never Salary"})
+
+# ------------------------------------------------------------------ 11 SBI January, second export (weak overlaps)
+alt_rows = [  # (date, narration, debit, credit, category, same_as_existing)
+    (D(2024, 1, 3), "IMPS DELHI PUBLIC SCHOOL FEE PAYMENT", "25000.00", None, "Education", True),
+    (D(2024, 1, 6), "UPI PAYMENT DMART AVENUE MG ROAD", "4250.50", None, "Grocery", True),
+    (D(2024, 1, 15), "BESCOM ELECTRICITY AUTOPAY ONLINE", "2340.00", None, "Utilities", True),
+    (D(2024, 1, 29), "UPI OLA CABS RIDE", "385.00", None, "Transportation", False),  # same day/amount as Uber, different trip
+    (D(2024, 1, 31), "UPI MORE RETAIL KORAMANGALA", "780.00", None, "Grocery", False),
+]
+buf = io.StringIO()
+w = csv.writer(buf)
+w.writerows([["State Bank of India - e-Statement (mini)"], ["Customer Name : RAVI KUMAR"], ["A/c No : 30123456789"], []])
+w.writerow(["Date", "Remarks", "Amount"])
+for d, desc, debit, credit, _, _ in alt_rows:
+    w.writerow([d.strftime("%d-%m-%Y"), desc, f"-{debit}" if debit else credit])
+(OUT / "11_SBI_Ravi_Jan_AltExport.csv").write_text(buf.getvalue(), encoding="utf-8")
+alt = [{"date": d, "desc": desc, "debit": Decimal(db_) if db_ else None, "credit": Decimal(cr) if cr else None, "category": cat}
+       for d, desc, db_, cr, cat, _ in alt_rows]
+record("11_SBI_Ravi_Jan_AltExport.csv", [{"name": "Ravi Kumar"}], "State Bank of India", "30123456789", "INR", alt, None, None,
+       {"new_transactions": sum(1 for r in alt_rows if not r[5]), "weak_duplicates": sum(1 for r in alt_rows if r[5]),
+        "duplicate_truth": [{"date": r[0].isoformat(), "amount": r[2] or r[3], "is_same_transaction": r[5]} for r in alt_rows if r[5]],
+        "note": "upload after 01: three rows are the same January transactions exported differently"})
+
+# ------------------------------------------------------------------ 12 Yes Bank, Priya's second account, unknown merchants (XLSX)
+yes_open = Decimal("15000.00")
+yes_rows = [
+    (D(2024, 3, 2), "UPI/DR/406212340001/SRI VINAYAKA ENTERPRISES/SBIN", "406212340001", "2300.00", None, "Uncategorized"),
+    (D(2024, 3, 5), "IMPS/P2A/406512340002/RK TRADERS AND SONS", "406512340002", "8750.00", None, "Uncategorized"),
+    (D(2024, 3, 8), "UPI/DR/406812340003/ZEPTO MARKETPLACE/ICIC", "406812340003", "1265.00", None, "Grocery"),
+    (D(2024, 3, 12), "UPI/DR/407212340004/BLUE TOKAI COFFEE ROASTERS", "407212340004", "540.00", None, "Food & Dining"),
+    (D(2024, 3, 20), "NEFT CR-YESB0000001-GLOBEX CORP-SALARY MAR", "N0320YES", None, "72000.00", "Salary"),
+    (D(2024, 3, 25), "UPI/DR/408512340005/M S QWERTY XPRT 7781", "408512340005", "999.00", None, "Uncategorized"),
+]
+yes, yes_close = with_balance(yes_open, yes_rows)
+wb = Workbook()
+ws = wb.active
+ws.title = "Account Statement"
+for r in [["YES BANK LIMITED"], ["Account Holder Name", "PRIYA SHARMA"], ["PAN", "BCDPS5678K"], ["Account Number", "098765432101"],
+          ["Account Type", "Savings"], ["IFSC", "YESB0000123"], ["Currency", "INR"], ["From", "01-Mar-2024", "To", "31-Mar-2024"],
+          ["Opening Balance", float(yes_open)], []]:
+    ws.append(r)
+ws.append(["Transaction Date", "Description", "Reference", "Debit", "Credit", "Balance"])
+for t in yes:
+    ws.append([t["date"].strftime("%d-%b-%Y"), t["desc"], t["ref"], float(t["debit"]) if t["debit"] else None,
+               float(t["credit"]) if t["credit"] else None, float(t["balance"])])
+ws.append([])
+ws.append(["Closing Balance", float(yes_close)])
+wb.save(OUT / "12_Yes_Priya_Unknown.xlsx")
+record("12_Yes_Priya_Unknown.xlsx", [{"name": "Priya Sharma", "pan": "BCDPS5678K"}], "Yes Bank", "098765432101", "INR", yes, yes_open,
+       yes_close, {"note": "same PAN as the ICICI Priya → linked to the same person; three unknown merchants → Uncategorized + review"})
+
+# ------------------------------------------------------------------ 13 PNB, no holder name (table PDF)
+pnb_open = Decimal("30500.00")
+pnb_rows = [
+    (D(2024, 5, 3), "UPI/DR/412300001111/RELIANCE FRESH/HDFC", "412300001111", "1640.00", None, "Grocery"),
+    (D(2024, 5, 10), "ATM WDL/PNB ATM CONNAUGHT PLACE", "ATM0510", "4000.00", None, "Cash Withdrawal"),
+    (D(2024, 5, 18), "BY CASH DEPOSIT AT BRANCH", "CSH0518", None, "12000.00", "Cash Deposit"),
+    (D(2024, 5, 27), "UPI/DR/414712340009/JIO PREPAID RECHARGE", "414712340009", "299.00", None, "Utilities"),
+]
+pnb, pnb_close = with_balance(pnb_open, pnb_rows)
+doc = SimpleDocTemplate(str(OUT / "13_PNB_No_Holder.pdf"), pagesize=A4)
+story = [Paragraph("Punjab National Bank", st["Title"]),
+         Paragraph("Account No: 0123456789012 &nbsp;&nbsp; IFSC: PUNB0012300 &nbsp;&nbsp; Currency: INR", st["Normal"]),
+         Paragraph("Statement Period: 01/05/2024 to 31/05/2024", st["Normal"]),
+         Paragraph(f"Opening Balance: {money(pnb_open)}", st["Normal"]), Spacer(1, 12)]
+data = [["Txn Date", "Description", "Ref No", "Debit", "Credit", "Balance"]]
+for t in pnb:
+    data.append([t["date"].strftime("%d/%m/%Y"), t["desc"], t["ref"], money(t["debit"]), money(t["credit"]), money(t["balance"])])
+tbl = Table(data, colWidths=[55, 185, 75, 60, 60, 70])
+tbl.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, colors.black), ("FONTSIZE", (0, 0), (-1, -1), 7)]))
+story += [tbl, Spacer(1, 12), Paragraph(f"Closing Balance: {money(pnb_close)}", st["Normal"])]
+doc.build(story)
+record("13_PNB_No_Holder.pdf", [], "Punjab National Bank", "0123456789012", "INR", pnb, pnb_open, pnb_close,
+       {"expected": "no holder → unidentified_account_holder review; nothing invented"})
 
 (OUT / "ground_truth.json").write_text(json.dumps(truth, indent=2, default=str), encoding="utf-8")
 print(f"Wrote {len(list(OUT.iterdir()))} files to {OUT}")

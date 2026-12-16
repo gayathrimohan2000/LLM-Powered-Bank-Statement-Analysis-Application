@@ -3,7 +3,12 @@
 It implements the same `structured()` contract as OllamaClient so the full pipeline (parsers,
 grounding validators, entity resolution, dedupe, classification validation, analytics) can be
 tested reproducibly without a model. Its heuristics are NOT used by the application.
-Behaviours can be overridden per test (e.g. to emit hallucinations or invalid output).
+
+Structured JSON prompts (the default engine) are recognised by their JSON user message
+{"task": <prompt_id>, "input": {...}} and answered by `task_<prompt_id>(input)`; the legacy
+plain-text engine is answered by the older `_<SchemaName>(user, data)` handlers. Every answer is
+checked with the prompt's JSON Schema validator, like a real response.
+Behaviours can be overridden per test: overrides[<prompt_id or schema class>] = fn.
 """
 import json
 import re
@@ -33,7 +38,8 @@ class FakeLLM:
     def __init__(self, cfg=None):
         self.cfg = cfg
         self.calls: list[str] = []
-        self.overrides: dict[type, Callable] = {}
+        self.systems: dict[str, str] = {}  # last system message seen per task
+        self.overrides: dict = {}
 
     model = "fake-llm"
 
@@ -43,15 +49,29 @@ class FakeLLM:
     def running(self):
         return [{"name": "fake-llm", "size": 1024 * 1024 * 100}]
 
-    def structured(self, system: str, user: str, schema):
-        self.calls.append(schema.__name__)
-        data_text = user[user.find("<data>") + 6:user.rfind("</data>")] if "<data>" in user else ""
-        fn = self.overrides.get(schema) or getattr(self, f"_{schema.__name__}")
-        out = fn(user, data_text)
+    def structured(self, system: str, user: str, schema, *, format_schema=None, validator=None, temperature=None):
+        try:
+            msg = json.loads(user)
+            task = msg["task"] if isinstance(msg, dict) and "task" in msg else None
+        except ValueError:
+            task = None
+        if task:
+            self.calls.append(task)
+            self.systems[task] = system
+            fn = self.overrides.get(task) or getattr(self, f"task_{task}")
+            out = fn(msg["input"])
+        else:
+            self.calls.append(schema.__name__)
+            data_text = user[user.find("<data>") + 6:user.rfind("</data>")] if "<data>" in user else ""
+            fn = self.overrides.get(schema) or getattr(self, f"_{schema.__name__}")
+            out = fn(user, data_text)
         if isinstance(out, Exception):
             raise out
-        return LLMResult(data=out if isinstance(out, schema) else schema.model_validate(out), model="fake-llm",
-                         model_version="test", duration_ms=1, attempts=1)
+        data = out if isinstance(out, schema) else schema.model_validate(out)
+        if validator is not None:
+            validator(data.model_dump(mode="json", exclude_none=False))
+        return LLMResult(data=data, model="fake-llm", model_version="test", duration_ms=1, attempts=1,
+                         prompt_tokens=len(system + user) // 4, output_tokens=50, raw=data.model_dump_json())
 
     # ------------------------------------------------------------ structure
     def _ColumnMapping(self, user, data):
@@ -97,7 +117,7 @@ class FakeLLM:
             pan = re.search(rf"{re.escape(m.group(0).split('.Name')[0])}\.PAN: (\w+)", text)
             holders.append({"full_name": m.group(1).strip(), "pan_number": pan.group(1) if pan else None})
         if not holders:
-            name = grab(r"(?:Account Name|Customer Name|Account Holder|^Name|customer\.name)\s*[:|,]?\s*\|?\s*(?:Mr\. )?([A-Za-z][A-Za-z .]+?)(?:\s{2,}|\s*$|\s+Customer ID)")
+            name = grab(r"(?:Account Name|Customer Name|Account Holder(?: Name)?|^Name|customer\.name)\s*[:|,]?\s*\|?\s*(?:Mr\. )?([A-Za-z][A-Za-z .]+?)(?:\s{2,}|\s*$|\s+Customer ID)")
             if name:
                 holders.append({"full_name": name, "pan_number": grab(r"\b([A-Z]{5}[0-9]{4}[A-Z])\b"),
                                 "date_of_birth": grab(r"Date of Birth\s*\|?\s*([\d-]+)"), "email": grab(r"([\w.]+@[\w.]+)")})
@@ -187,6 +207,107 @@ class FakeLLM:
 
     def _InsightNarrative(self, user, data):
         return InsightNarrative(headline="Spending summary", insights=[{"title": "Top category", "detail": "See facts", "severity": "info"}])
+
+
+    # ============================================================ structured JSON prompt handlers
+    @staticmethod
+    def _header_row(rows):
+        for r in rows:
+            if sum(1 for c in r["cells"] if c) >= 3 and any(re.search(r"date", c, re.I) for c in r["cells"]):
+                return r
+        return None
+
+    def task_statement_structure(self, inp):
+        if inp["extraction_mode"] == "table":
+            h = self._header_row(inp.get("first_rows", []))
+            if h is None:
+                return {"is_bank_statement": False, "content_type": "other", "header_row_number": None, "column_headers": [],
+                        "amount_layout": "unknown"}
+            cells = [c for c in h["cells"] if c]
+            sep = any(re.search(r"withdraw|debit", c, re.I) for c in cells)
+            return {"is_bank_statement": True, "content_type": "transaction_table", "header_row_number": h["row"], "column_headers": cells,
+                    "amount_layout": "separate_debit_credit" if sep else "single_signed_amount", "date_format": None,
+                    "currency": "USD" if any("USD" in c for c in cells) else None}
+        lines = inp.get("first_lines", [])
+        h = next((ln for ln in lines if re.search(r"date", ln["text"], re.I) and re.search(r"balance", ln["text"], re.I)), None)
+        return {"is_bank_statement": True, "content_type": "transaction_text", "header_row_number": h["line"] if h else None,
+                "column_headers": h["text"].split() if h else [], "amount_layout": "separate_debit_credit", "date_format": None}
+
+    def task_column_mapping(self, inp):
+        rows = [{"row": 1, "cells": inp["header_cells"]}]
+        cm = self._ColumnMapping(f"<data>\n{json.dumps(rows)}\n</data>", "")
+        out = cm.model_dump()
+        out.pop("is_transaction_table"), out.pop("header_row_number")
+        return out
+
+    def _meta(self, inp):
+        return self._StatementMetadata("", json.dumps(inp["document_lines"]))
+
+    def task_personal_information(self, inp):
+        return {"holders": [h.model_dump() for h in self._meta(inp).holders]}
+
+    def task_bank_account(self, inp):
+        m = self._meta(inp)
+        return {"account": m.account.model_dump(), "statement": m.statement.model_dump()}
+
+    def task_transaction_extraction(self, inp):
+        return self._TxnChunkResult(f"<data>\n{json.dumps(inp['lines'])}\n</data>", "")
+
+    def task_relationship_identification(self, inp):
+        holders = inp["statement_holders"]
+        links = []
+        for h in holders:
+            match, strength = None, "none"
+            for c in inp["candidate_persons"]:
+                pan = (c.get("pan_relation") or {}).get(h["holder_ref"])
+                if pan == "same":
+                    match, strength = c["person_ref"], "strong"
+                    break
+                if pan != "different" and (c["full_name"] or "").lower() == (h["full_name"] or "").lower():
+                    match, strength = c["person_ref"], "possible"
+            links.append({"holder_ref": h["holder_ref"], "ownership_type": "joint" if len(holders) > 1 else "primary",
+                          "matched_person_ref": match, "match_strength": strength, "confidence": 0.9 if match else 0.8,
+                          "reason": "same PAN" if strength == "strong" else ("same name" if match else "no matching candidate")})
+        acct = inp.get("account") or {}
+        am = next((a["account_ref"] for a in inp["candidate_accounts"] if a.get("account_last4") and a["account_last4"] == acct.get("account_last4")
+                   and (a.get("bank_name") or "").split()[0].lower() == (acct.get("bank_name") or "?").split()[0].lower()), None)
+        return {"holder_links": links, "account_match": {"matched_account_ref": am, "confidence": 0.85 if am else 0.5,
+                                                         "reason": "same bank and last 4" if am else "no match"}}
+
+    def task_duplicate_identification(self, inp):
+        return {"judgements": [{"pair_ref": p["pair_ref"], "is_same_transaction": (p.get("narration_similarity") or 0) >= 60,
+                                "confidence": 0.8, "reason": "similar narration" if (p.get("narration_similarity") or 0) >= 60 else "different payee"}
+                               for p in inp["pairs"]]}
+
+    def task_transaction_categorization(self, inp):
+        out = self._ClassificationBatch("", json.dumps(inp["transactions"]))
+        for r in out.results:  # leave Healthcare without a subcategory so the subcategory pass is exercised
+            if r.category == "Healthcare":
+                r.subcategory = None
+        return out
+
+    def task_subcategory_identification(self, inp):
+        res = []
+        for t in inp["transactions"]:
+            n = t["narration"].lower()
+            sub = next((s for s in inp["subcategories"] if s.lower().rstrip("s") in n or (s == "Hospital" and "hosp" in n)), None)
+            res.append({"transaction_id": t["transaction_id"], "subcategory": sub, "confidence": 0.85 if sub else 0.3})
+        return {"results": res}
+
+    def task_own_account_transfer(self, inp):
+        return self._TransferBatch("", json.dumps(inp["pairs"]))
+
+    def task_financial_insights(self, inp):
+        return self._InsightNarrative("", "")
+
+    def task_question_planning(self, inp):
+        return self._QueryPlan(f"QUESTION: {json.dumps(inp['question'])}", "")
+
+    def task_answer_explanation(self, inp):
+        return self._Explanation("", "")
+
+    def task_connection_test(self, inp):
+        return {"answer": "Hello from the fake model", "key_points": []}
 
 
 def invalid_output(*_):

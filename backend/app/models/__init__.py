@@ -9,3 +9,4 @@ from app.models.identity import User, Workspace, WorkspaceMember  # noqa: F401
 from app.models.ops import (  # noqa: F401
     AIModelSetting, AuditLog, ExtractionStaging, ManualReviewItem, ModelBenchmark, ProcessingJob,
 )
+from app.models.prompts import AICallLog, PromptTestRun, PromptVersion  # noqa: F401

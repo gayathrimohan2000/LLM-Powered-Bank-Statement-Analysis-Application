@@ -6,7 +6,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError
 
-from app.api.routes import auth, categories, dashboard, entities, files, reports, review, settings, system, transactions, workspaces
+from app.api.routes import (
+    auth, categories, dashboard, entities, files, prompts, reports, review, settings, system, transactions, workspaces,
+)
 from app.core.config import get_settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -52,5 +54,5 @@ async def validation(_: Request, exc: RequestValidationError):
         {"loc": e.get("loc"), "msg": e.get("msg")} for e in exc.errors()]})
 
 
-for r in (auth, workspaces, files, entities, transactions, categories, review, dashboard, reports, settings, system):
+for r in (auth, workspaces, files, entities, transactions, categories, review, dashboard, reports, settings, prompts, system):
     app.include_router(r.router, prefix="/api")

@@ -1,8 +1,8 @@
-﻿--
+--
 -- PostgreSQL database dump
 --
 
-\restrict b50802QsFg7ZH0dHiibWr80XYRTIyZAXZnIJHD8JrBan2yviyUmrDbdwmk9icgK
+\restrict avDpf0LD1aDITQNAXrscVsH6SgLf9RsSrSwvIdHv73oP3zQ5ShyPYsr21YgwtRk
 
 -- Dumped from database version 16.16
 -- Dumped by pg_dump version 16.16
@@ -40,6 +40,31 @@ CREATE TABLE public.account_holders (
 
 
 --
+-- Name: ai_call_logs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.ai_call_logs (
+    call_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    prompt_id character varying(64) NOT NULL,
+    prompt_version character varying(40) NOT NULL,
+    prompt_source character varying(20) NOT NULL,
+    engine character varying(20) NOT NULL,
+    model_name character varying(100),
+    model_version character varying(100),
+    status character varying(20) NOT NULL,
+    error_code character varying(50),
+    attempts integer NOT NULL,
+    item_count integer,
+    duration_ms integer NOT NULL,
+    prompt_tokens integer NOT NULL,
+    output_tokens integer NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT ck_ai_call_logs_call_status CHECK (((status)::text = ANY ((ARRAY['ok'::character varying, 'invalid_response'::character varying, 'timeout'::character varying, 'unavailable'::character varying, 'error'::character varying, 'input_invalid'::character varying])::text[])))
+);
+
+
+--
 -- Name: ai_model_settings; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -59,9 +84,11 @@ CREATE TABLE public.ai_model_settings (
     enable_cache boolean NOT NULL,
     updated_by uuid,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    prompt_engine character varying(20) DEFAULT 'json'::character varying NOT NULL,
     CONSTRAINT ck_ai_model_settings_batch_size CHECK (((batch_size >= 1) AND (batch_size <= 50))),
     CONSTRAINT ck_ai_model_settings_chunk_size CHECK (((chunk_size_lines >= 10) AND (chunk_size_lines <= 200))),
     CONSTRAINT ck_ai_model_settings_max_concurrency CHECK (((max_concurrency >= 1) AND (max_concurrency <= 8))),
+    CONSTRAINT ck_ai_model_settings_prompt_engine CHECK (((prompt_engine)::text = ANY ((ARRAY['json'::character varying, 'legacy_text'::character varying])::text[]))),
     CONSTRAINT ck_ai_model_settings_review_threshold CHECK (((review_threshold >= (0)::numeric) AND (review_threshold <= (1)::numeric))),
     CONSTRAINT ck_ai_model_settings_temperature CHECK (((temperature >= (0)::numeric) AND (temperature <= (2)::numeric))),
     CONSTRAINT ck_ai_model_settings_transfer_threshold CHECK (((transfer_threshold >= (0)::numeric) AND (transfer_threshold <= (1)::numeric)))
@@ -240,6 +267,8 @@ CREATE TABLE public.extraction_staging (
     statement_id uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    ai_provenance jsonb,
+    relationship_suggestions jsonb,
     CONSTRAINT ck_extraction_staging_mode CHECK (((extraction_mode)::text = ANY ((ARRAY['table'::character varying, 'text'::character varying])::text[]))),
     CONSTRAINT ck_extraction_staging_status CHECK (((status)::text = ANY ((ARRAY['extracted'::character varying, 'needs_review'::character varying, 'finalized'::character varying, 'rejected'::character varying, 'failed'::character varying])::text[])))
 );
@@ -340,6 +369,54 @@ CREATE TABLE public.processing_jobs (
 
 
 --
+-- Name: prompt_test_runs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.prompt_test_runs (
+    run_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    prompt_id character varying(64) NOT NULL,
+    prompt_version character varying(40) NOT NULL,
+    is_draft boolean NOT NULL,
+    model_name character varying(100),
+    model_version character varying(100),
+    input_data jsonb,
+    expected_output jsonb,
+    actual_output jsonb,
+    raw_response text,
+    schema_valid boolean NOT NULL,
+    matches_expected boolean,
+    comparison jsonb,
+    error text,
+    duration_ms integer,
+    prompt_tokens integer,
+    output_tokens integer,
+    attempts integer,
+    created_by uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: prompt_versions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.prompt_versions (
+    version_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    prompt_id character varying(64) NOT NULL,
+    version character varying(40) NOT NULL,
+    base_version character varying(40) NOT NULL,
+    content jsonb NOT NULL,
+    is_active boolean NOT NULL,
+    change_note text,
+    created_by uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    activated_at timestamp with time zone
+);
+
+
+--
 -- Name: subcategories; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -367,7 +444,7 @@ CREATE TABLE public.transaction_classifications (
     classification_reason text NOT NULL,
     model_name character varying(100) NOT NULL,
     model_version character varying(100),
-    prompt_version character varying(50) NOT NULL,
+    prompt_version character varying(120) NOT NULL,
     classification_status character varying(30) NOT NULL,
     needs_review boolean NOT NULL,
     manually_verified boolean NOT NULL,
@@ -520,6 +597,14 @@ ALTER TABLE ONLY public.account_holders
 
 
 --
+-- Name: ai_call_logs pk_ai_call_logs; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ai_call_logs
+    ADD CONSTRAINT pk_ai_call_logs PRIMARY KEY (call_id);
+
+
+--
 -- Name: ai_model_settings pk_ai_model_settings; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -621,6 +706,22 @@ ALTER TABLE ONLY public.personal_information
 
 ALTER TABLE ONLY public.processing_jobs
     ADD CONSTRAINT pk_processing_jobs PRIMARY KEY (job_id);
+
+
+--
+-- Name: prompt_test_runs pk_prompt_test_runs; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.prompt_test_runs
+    ADD CONSTRAINT pk_prompt_test_runs PRIMARY KEY (run_id);
+
+
+--
+-- Name: prompt_versions pk_prompt_versions; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.prompt_versions
+    ADD CONSTRAINT pk_prompt_versions PRIMARY KEY (version_id);
 
 
 --
@@ -760,6 +861,14 @@ ALTER TABLE ONLY public.personal_information
 
 
 --
+-- Name: prompt_versions uq_prompt_version; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.prompt_versions
+    ADD CONSTRAINT uq_prompt_version UNIQUE (workspace_id, prompt_id, version);
+
+
+--
 -- Name: transaction_sources uq_source_txn_statement; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -858,6 +967,20 @@ CREATE INDEX ix_account_holders_person_id ON public.account_holders USING btree 
 --
 
 CREATE INDEX ix_account_holders_workspace_id ON public.account_holders USING btree (workspace_id);
+
+
+--
+-- Name: ix_ai_call_ws_created; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_ai_call_ws_created ON public.ai_call_logs USING btree (workspace_id, created_at);
+
+
+--
+-- Name: ix_ai_call_ws_prompt; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_ai_call_ws_prompt ON public.ai_call_logs USING btree (workspace_id, prompt_id);
 
 
 --
@@ -1057,6 +1180,27 @@ CREATE INDEX ix_processing_jobs_workspace_id ON public.processing_jobs USING btr
 
 
 --
+-- Name: ix_prompt_test_runs_workspace_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_prompt_test_runs_workspace_id ON public.prompt_test_runs USING btree (workspace_id);
+
+
+--
+-- Name: ix_prompt_test_ws_prompt; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_prompt_test_ws_prompt ON public.prompt_test_runs USING btree (workspace_id, prompt_id, created_at);
+
+
+--
+-- Name: ix_prompt_versions_workspace_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_prompt_versions_workspace_id ON public.prompt_versions USING btree (workspace_id);
+
+
+--
 -- Name: ix_review_ws_status_type; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1239,6 +1383,13 @@ CREATE UNIQUE INDEX uq_person_pan_fingerprint ON public.personal_information USI
 
 
 --
+-- Name: uq_prompt_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_prompt_active ON public.prompt_versions USING btree (workspace_id, prompt_id) WHERE is_active;
+
+
+--
 -- Name: uq_review_open_entity; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1279,6 +1430,14 @@ CREATE UNIQUE INDEX uq_transfer_debit_active ON public.transfer_matches USING bt
 
 ALTER TABLE ONLY public.account_holders
     ADD CONSTRAINT fk_account_holders_workspace_id_workspaces FOREIGN KEY (workspace_id) REFERENCES public.workspaces(workspace_id) ON DELETE CASCADE;
+
+
+--
+-- Name: ai_call_logs fk_ai_call_logs_workspace_id_workspaces; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ai_call_logs
+    ADD CONSTRAINT fk_ai_call_logs_workspace_id_workspaces FOREIGN KEY (workspace_id) REFERENCES public.workspaces(workspace_id) ON DELETE CASCADE;
 
 
 --
@@ -1538,6 +1697,38 @@ ALTER TABLE ONLY public.processing_jobs
 
 
 --
+-- Name: prompt_test_runs fk_prompt_test_runs_created_by_users; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.prompt_test_runs
+    ADD CONSTRAINT fk_prompt_test_runs_created_by_users FOREIGN KEY (created_by) REFERENCES public.users(user_id) ON DELETE SET NULL;
+
+
+--
+-- Name: prompt_test_runs fk_prompt_test_runs_workspace_id_workspaces; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.prompt_test_runs
+    ADD CONSTRAINT fk_prompt_test_runs_workspace_id_workspaces FOREIGN KEY (workspace_id) REFERENCES public.workspaces(workspace_id) ON DELETE CASCADE;
+
+
+--
+-- Name: prompt_versions fk_prompt_versions_created_by_users; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.prompt_versions
+    ADD CONSTRAINT fk_prompt_versions_created_by_users FOREIGN KEY (created_by) REFERENCES public.users(user_id) ON DELETE SET NULL;
+
+
+--
+-- Name: prompt_versions fk_prompt_versions_workspace_id_workspaces; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.prompt_versions
+    ADD CONSTRAINT fk_prompt_versions_workspace_id_workspaces FOREIGN KEY (workspace_id) REFERENCES public.workspaces(workspace_id) ON DELETE CASCADE;
+
+
+--
 -- Name: bank_statements fk_statement_account_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1693,5 +1884,5 @@ ALTER TABLE ONLY public.workspaces
 -- PostgreSQL database dump complete
 --
 
-\unrestrict b50802QsFg7ZH0dHiibWr80XYRTIyZAXZnIJHD8JrBan2yviyUmrDbdwmk9icgK
+\unrestrict avDpf0LD1aDITQNAXrscVsH6SgLf9RsSrSwvIdHv73oP3zQ5ShyPYsr21YgwtRk
 

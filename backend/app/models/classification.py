@@ -60,7 +60,7 @@ class TransactionClassification(Base):
     classification_reason: Mapped[str] = mapped_column(Text, nullable=False)
     model_name: Mapped[str] = mapped_column(String(100), nullable=False)
     model_version: Mapped[str | None] = mapped_column(String(100))
-    prompt_version: Mapped[str] = mapped_column(String(50), nullable=False)
+    prompt_version: Mapped[str] = mapped_column(String(120), nullable=False)
     classification_status: Mapped[str] = mapped_column(String(30), nullable=False)
     needs_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     manually_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

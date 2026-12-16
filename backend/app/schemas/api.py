@@ -422,6 +422,7 @@ class AISettingsOut(ORM):
     max_retries: int
     chunk_size_lines: int
     enable_cache: bool
+    prompt_engine: str
     updated_at: datetime
 
 
@@ -437,6 +438,7 @@ class AISettingsIn(BaseModel):
     max_retries: int | None = Field(None, ge=0, le=5)
     chunk_size_lines: int | None = Field(None, ge=10, le=200)
     enable_cache: bool | None = None
+    prompt_engine: Literal["json", "legacy_text"] | None = None
 
 
 class ChatIn(BaseModel):

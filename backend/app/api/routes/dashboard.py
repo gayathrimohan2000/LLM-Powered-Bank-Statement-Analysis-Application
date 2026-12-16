@@ -7,7 +7,7 @@ from app.db.session import get_db
 from app.schemas.api import ChatIn
 from app.services import analytics, audit, chat, insights
 from app.services.analytics import Scope
-from app.services.llm.client import get_llm
+from app.services.llm.prompt_manager import get_prompt_manager
 
 router = APIRouter(tags=["Dashboards, insights & assistant"])
 
@@ -37,12 +37,12 @@ def categories(s: Scope = Depends(scope_params), chart_currency: str | None = Qu
 
 @router.post("/insights", summary="Database-computed facts plus an LLM-written narrative")
 def generate_insights(s: Scope = Depends(scope_params), ctx: WorkspaceContext = Depends(require("view")), db: Session = Depends(get_db)):
-    return insights.generate(db, get_llm(db, ctx.workspace_id), ctx.workspace_id, s)
+    return insights.generate(db, get_prompt_manager(db, ctx.workspace_id), ctx.workspace_id, s)
 
 
 @router.post("/chat", summary="Ask a question; the answer's figures come from read-only database queries")
 def ask(body: ChatIn, ctx: WorkspaceContext = Depends(require("chat")), db: Session = Depends(get_db)):
-    res = chat.ask(db, get_llm(db, ctx.workspace_id), ctx.workspace_id, body.question)
+    res = chat.ask(db, get_prompt_manager(db, ctx.workspace_id), ctx.workspace_id, body.question)
     audit.log_ctx(db, ctx, "chat.ask", entity_type="chat", after={"question": body.question[:300], "plan": res.get("plan")})
     db.commit()
     return res

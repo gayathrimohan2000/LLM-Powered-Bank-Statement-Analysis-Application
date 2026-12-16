@@ -12,8 +12,8 @@ from typing import Callable
 
 from app.core.crypto import is_masked_account, normalize_account_number, normalize_ifsc, normalize_pan
 from app.services.extraction.document import Segment
-from app.services.llm import prompts
-from app.services.llm.schemas import ColumnMapping, StatementMetadata, TxnChunkResult
+from app.services.llm.client import LLMInvalidResponse
+from app.services.llm.schemas import StatementMetadata, StatementStructure
 from app.services.normalization import (
     MappingError, amount_appears, appears_in, apply_mapping, balance_chain_check, choose_date_format, norm_text,
     parse_amount, parse_date, signed_balance,
@@ -41,16 +41,38 @@ class SegmentResult:
     warnings: list[str] = field(default_factory=list)
     failure: str | None = None
     llm_calls: int = 0
+    provenance: dict = field(default_factory=dict)  # prompt_id -> "prompt_id@version" actually used
+
+    def track(self, run) -> None:
+        if run.called_llm:
+            self.llm_calls += 1
+            self.provenance[run.prompt_id] = run.tag
+            self.provenance["model"], self.provenance["model_version"] = run.model, run.model_version
+
+
+def _trim(cells: list[str], limit: int = 60) -> list[str]:
+    cells = list(cells)
+    while cells and not cells[-1]:
+        cells.pop()
+    return [c[:limit] for c in cells]
 
 
 def _row_payload(rows, limit_cells: int = 60):
-    out = []
-    for r in rows:
-        cells = list(r.cells)
-        while cells and not cells[-1]:
-            cells.pop()
-        out.append({"row": r.row_number, "cells": [c[:limit_cells] for c in cells]})
-    return out
+    return [{"row": r.row_number, "cells": _trim(r.cells, limit_cells)} for r in rows]
+
+
+def validate_structure(st: StatementStructure, numbered: dict[int, str]) -> tuple[dict, list[str]]:
+    """Grounds the structure answer: the header row must exist; headings must appear in it."""
+    warns = []
+    out = st.model_dump()
+    if st.header_row_number is not None and st.header_row_number not in numbered:
+        warns.append(f"Ignored header row {st.header_row_number}: not in the document")
+        out["header_row_number"] = None
+    header_text = norm_text(numbered.get(out["header_row_number"], "")) if out["header_row_number"] is not None else ""
+    out["column_headers"] = [h for h in st.column_headers if h.strip() and norm_text(h) in header_text]
+    if st.currency and not _detect_currency(st.currency, "\n".join(numbered.values())):
+        out["currency"] = None
+    return out, warns
 
 
 # ------------------------------------------------------------------ metadata grounding
@@ -142,15 +164,43 @@ def validate_metadata(meta: StatementMetadata, source: str, mapping_currency: st
 
 # ------------------------------------------------------------------ table mode
 
-def _understand_table(llm, seg: SegmentResult, segment: Segment) -> list[str]:
+def _understand_table(pm, seg: SegmentResult, segment: Segment) -> list[str]:
     rows = segment.rows
-    head = rows[:25] if not segment.header_known else rows[:12]
-    tail = rows[-8:] if len(rows) > len(head) else []
-    res = llm.structured(prompts.STRUCTURE_SYSTEM, prompts.structure_user(segment.label, _row_payload(head), _row_payload(tail)),
-                         ColumnMapping)
-    seg.llm_calls += 1
-    mapping = res.data.model_dump()
-    seg.structure = mapping
+    if segment.header_known:  # JSON/XML: the parser built the header row itself, no layout question to ask
+        header_row, structure = rows[0], None
+        samples = rows[1:12]
+    else:
+        head = rows[:25]
+        tail = rows[-8:] if len(rows) > len(head) else []
+        st = pm.run("statement_structure", {"segment_label": segment.label[:300], "extraction_mode": "table",
+                                            "first_rows": _row_payload(head), "last_rows": _row_payload(tail)})
+        seg.track(st)
+        structure, warns = validate_structure(st.data, {r.row_number: " | ".join(r.cells) for r in head + tail})
+        seg.warnings.extend(warns)
+        header_row = next((r for r in rows if r.row_number == structure["header_row_number"]), None)
+        if header_row is None and structure["column_headers"]:  # header number wrong but headings named: find that row
+            wanted = {norm_text(h) for h in structure["column_headers"]}
+            header_row = max(head, key=lambda r: sum(1 for c in r.cells if norm_text(c) in wanted), default=None)
+        if header_row is None:
+            seg.structure = {"structure": structure}
+            seg.status = "not_transactions" if not structure["is_bank_statement"] else "failed"
+            seg.failure = "The model did not identify the column-heading row"
+            return []
+        samples = [r for r in rows if r.row_number > header_row.row_number][:5]
+    cm = pm.run("column_mapping", {
+        "segment_label": segment.label[:300], "header_cells": _trim(header_row.cells, 300) or [""],
+        "sample_rows": [_trim(r.cells) for r in samples],
+        "layout_hint": {k: structure[k] for k in ("amount_layout", "date_format", "currency")} if structure else None})
+    seg.track(cm)
+    m = cm.data.model_dump()
+    # JSON/XML skip the structure step: a record list is a transaction table only if it has a date and an amount
+    # column (e.g. a <Holders> list is not), decided deterministically from the mapping.
+    has_txn_columns = bool(m.get("date_column") and (m.get("amount_column") or m.get("debit_column") or m.get("credit_column")))
+    mapping = {**m, "header_row_number": header_row.row_number,
+               "is_transaction_table": structure["is_bank_statement"] if structure else has_txn_columns}
+    if structure and not mapping.get("currency"):
+        mapping["currency"] = structure.get("currency")
+    seg.structure = {**mapping, "structure": structure}
     if not mapping.get("date_column"):
         seg.status = "not_transactions" if not mapping.get("is_transaction_table") else "failed"
         seg.failure = "The model did not identify a transaction date column"
@@ -235,20 +285,44 @@ def _derive_from_line(line: str, prev_balance: Decimal | None, columns: dict | N
         direction = model_direction
     return {"amount": amount, "balance": balance, "direction": direction, "source": source}
 
-def _understand_text(llm, seg: SegmentResult, segment: Segment, chunk_size: int,
+def _text_layout(pm, seg: SegmentResult, segment: Segment) -> tuple[list[str], dict | None]:
+    """Column headings + amount layout for a text segment from statement_structure; keyword scan as fallback."""
+    lines = segment.lines
+    fallback = [ln.text[:500] for ln in lines[:60]
+                if re.search(r"(?i)date|narration|particular|description|debit|credit|balance|withdraw|deposit", ln.text)][:3]
+    first, last = lines[:60], lines[-15:] if len(lines) > 60 else []
+    try:
+        st = pm.run("statement_structure", {"segment_label": segment.label[:300], "extraction_mode": "text",
+                                            "first_lines": [{"line": ln.line_number, "text": ln.text[:1000]} for ln in first],
+                                            "last_lines": [{"line": ln.line_number, "text": ln.text[:1000]} for ln in last]})
+    except LLMInvalidResponse as exc:
+        seg.warnings.append(f"Layout detection failed ({exc.code}); used keyword scan for column headings")
+        return fallback, None
+    seg.track(st)
+    structure, warns = validate_structure(st.data, {ln.line_number: ln.text for ln in first + last})
+    seg.warnings.extend(warns)
+    seg.structure = {"structure": structure}
+    if structure["header_row_number"] is None:
+        return fallback, None
+    heading = next(ln.text for ln in lines if ln.line_number == structure["header_row_number"])
+    return [heading[:500]], {"amount_layout": structure["amount_layout"], "date_format": structure["date_format"]}
+
+
+def _understand_text(pm, seg: SegmentResult, segment: Segment, chunk_size: int,
                      progress: Callable[[str], None], cancelled: Callable[[], bool]) -> list[str]:
     lines = segment.lines
     by_no = {ln.line_number: ln for ln in lines}
-    heading_hint = [ln.text for ln in lines[:60] if re.search(r"(?i)date|narration|particular|description|debit|credit|balance|withdraw|deposit", ln.text)][:3]
+    heading_hint, layout = _text_layout(pm, seg, segment)
     raw: dict[int, dict] = {}
     chunks = [lines[i:i + chunk_size] for i in range(0, len(lines), chunk_size)]
     for ci, chunk in enumerate(chunks, start=1):
         if cancelled():
             raise InterruptedError("cancelled")
         progress(f"Extracting transactions from text chunk {ci}/{len(chunks)}")
-        payload = [{"line": ln.line_number, "page": ln.page_number, "text": ln.text} for ln in chunk]
-        res = llm.structured(prompts.TEXT_EXTRACT_SYSTEM, prompts.text_extract_user(payload, heading_hint), TxnChunkResult)
-        seg.llm_calls += 1
+        payload = [{"line": ln.line_number, "page": ln.page_number, "text": ln.text[:1000]} for ln in chunk]
+        res = pm.run("transaction_extraction", {"column_headings": heading_hint, "layout": layout, "lines": payload},
+                     item_count=len(chunk))
+        seg.track(res)
         lo, hi = chunk[0].line_number, chunk[-1].line_number
         for t in res.data.transactions:
             if not (lo <= t.line_number <= hi) or t.line_number in raw:
@@ -331,24 +405,29 @@ def _understand_text(llm, seg: SegmentResult, segment: Segment, chunk_size: int,
 
 # ------------------------------------------------------------------ entry point
 
-def understand_segment(llm, segment: Segment, file_name: str, *, chunk_size: int = 40,
+def understand_segment(pm, segment: Segment, file_name: str, *, chunk_size: int = 40,
                        progress: Callable[[str], None] = lambda m: None,
                        cancelled: Callable[[], bool] = lambda: False) -> SegmentResult:
     seg = SegmentResult(index=segment.index, label=segment.label, mode=segment.mode)
     progress(f"Understanding structure of {segment.label}")
     if segment.mode == "table":
-        context = _understand_table(llm, seg, segment)
+        context = _understand_table(pm, seg, segment)
     else:
-        context = _understand_text(llm, seg, segment, chunk_size, progress, cancelled)
+        context = _understand_text(pm, seg, segment, chunk_size, progress, cancelled)
     if seg.status in ("failed", "not_transactions"):
         return seg
 
     progress(f"Extracting personal and account details from {segment.label}")
     context = [c[:300] for c in context if c.strip()][:120]
-    meta = llm.structured(prompts.METADATA_SYSTEM, prompts.metadata_user(context, file_name), StatementMetadata)
-    seg.llm_calls += 1
+    doc = {"file_name": file_name[:255], "document_lines": context[:150]}
+    personal = pm.run("personal_information", doc)
+    seg.track(personal)
+    progress(f"Extracting bank account details from {segment.label}")
+    account = pm.run("bank_account", {**doc, "detected_currency": ((seg.structure or {}).get("currency") or None)})
+    seg.track(account)
+    meta = StatementMetadata(holders=personal.data.holders, account=account.data.account, statement=account.data.statement)
     source = "\n".join(context) + "\n" + file_name
-    entities, stmt, warns = validate_metadata(meta.data, source, (seg.structure or {}).get("currency"))
+    entities, stmt, warns = validate_metadata(meta, source, (seg.structure or {}).get("currency"))
     seg.entities, seg.statement_info = entities, stmt
     seg.warnings.extend(warns)
 

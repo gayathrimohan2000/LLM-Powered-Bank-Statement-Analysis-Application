@@ -1,6 +1,6 @@
 # Implementation and testing checklists
 
-Status as of 2026-12-15. ✅ means implemented and covered by an automated test or a recorded verification. ⚠️ means implemented with a stated limitation. ⏳ means not done yet.
+Status as of 2026-12-16. ✅ means implemented and covered by an automated test or a recorded verification. ⚠️ means implemented with a stated limitation. ⏳ means not done yet.
 
 ## 1. Implementation checklist by phase
 
@@ -8,7 +8,7 @@ Status as of 2026-12-15. ✅ means implemented and covered by an automated test 
 - ✅ Environment evaluation, assumptions, gaps, architecture, workflow, ER diagram and folder structure ([01-system-design.md](01-system-design.md))
 
 ### Phase 2: database
-- ✅ 23 tables: the 13 required plus users/workspaces/members, banks, subcategories, suggestions, cache, staging, jobs, review queue, audit and benchmarks ([db/schema.sql](../db/schema.sql))
+- ✅ 26 tables: the 13 required plus users/workspaces/members, banks, subcategories, suggestions, cache, staging, jobs, review queue, audit, benchmarks, prompt versions, prompt test runs and AI call logs ([db/schema.sql](../db/schema.sql))
 - ✅ No table per person, bank, account or file. Composite foreign keys enforce workspace isolation and statement/account consistency at the database level
 - ✅ Alembic migration: upgrade, downgrade and upgrade round trip verified; `alembic check` reports no drift
 - ✅ Encrypted PAN, account numbers and stored files (Fernet); keyed fingerprints for matching
@@ -66,6 +66,17 @@ Status as of 2026-12-15. ✅ means implemented and covered by an automated test 
 - ✅ `scripts/evaluate_llm.py`: real-model evaluation against the ground truth
 - ✅ README, deployment, API, AI/prompts and checklist documents
 
+### Phase 10: structured JSON prompt architecture
+- ✅ 14 structured JSON prompts in `backend/prompts/` (role, objective, context, instructions, input/output JSON Schema, validation rules, examples, error handling), validated against `_meta/prompt.schema.json`
+- ✅ Output schemas locked to the Pydantic contracts (`scripts/sync_prompt_schemas.py --check`, run by the tests)
+- ✅ Central Prompt Manager: input validation, rendering, Ollama `format` = output schema, JSON Schema + Pydantic validation, retry with error feedback, batching, timeouts, per-call log of prompt and model version, tokens and time (`ai_call_logs`)
+- ✅ Every LLM call in the application goes through the Prompt Manager (structure, mapping, holders, account, text extraction, relationships, duplicates, category, subcategory, transfers, insights, Q&A, connection test)
+- ✅ New steps: relationship identification and duplicate judgement. Both are advisory, use temporary refs only and are validated by the backend; the LLM never creates IDs, tables or SQL
+- ✅ Prompt Management UI (AI settings → Prompts): view, edit, validate, test against expected output with raw response, time and tokens; per-workspace versions; activate and restore; admin-only editing; audited
+- ✅ Migration `02c7d9e4a1b0` (prompt_versions, prompt_test_runs, ai_call_logs, prompt_engine, staging provenance): upgrade/downgrade verified, `alembic check` clean
+- ✅ Legacy text prompts kept as a frozen baseline engine for A/B comparison ([06-prompt-comparison-report.md](06-prompt-comparison-report.md))
+- ✅ Live-model tests (`tests/test_llm_live.py`, opt-in)
+
 ## 2. Automated test checklist (`pytest tests` → 62 passed)
 
 | Area | Tests |
@@ -111,11 +122,12 @@ The pipeline tests use the deterministic, test-only `FakeLLM`. They prove the sy
 - [ ] Assistant: example questions answer with tables that match the dashboards
 - [ ] Reports: each type in each format opens correctly and contains all rows
 - [ ] AI settings: test connection; run benchmark; change model
+- [ ] AI settings → Prompts: open each prompt; edit an instruction; Validate; Test with an example (see output, raw response, comparison, time, tokens); Save & activate; restore the default; confirm a viewer sees no edit buttons
 - [ ] Users: add a viewer and confirm they cannot upload, export or see the audit log
 
 ## 4. Real-model evaluation
 
-See [evaluation/](evaluation/) for the full JSON report. Summary: *(filled in from the latest run below)*.
+See [06-prompt-comparison-report.md](06-prompt-comparison-report.md) for the latest real-model results and the old-vs-new prompt comparison. The raw JSON reports are written to `docs/evaluation/`.
 
 ## 5. Acceptance status and known limitations
 

@@ -25,4 +25,5 @@ python-dateutil==2.9.0.post0
 python-magic==0.4.27
 reportlab==4.2.5
 rapidfuzz==3.11.0
+jsonschema==4.23.0
 pytest==8.3.4

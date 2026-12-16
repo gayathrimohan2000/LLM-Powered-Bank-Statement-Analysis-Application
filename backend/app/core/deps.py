@@ -22,6 +22,7 @@ PERMISSIONS: dict[str, set[str]] = {
     "chat": {"owner", "admin", "analyst", "reviewer", "viewer"},
     "manage_categories": {"owner", "admin", "analyst"},
     "manage_settings": {"owner", "admin"},
+    "manage_prompts": {"owner", "admin"},
     "manage_users": {"owner", "admin"},
     "reveal_sensitive": {"owner", "admin"},
     "delete_data": {"owner", "admin"},

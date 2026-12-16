@@ -14,9 +14,8 @@ from sqlalchemy.orm import Session
 from app.models import Bank, BankAccount, Category, PersonalInformation, Subcategory
 from app.services import analytics
 from app.services.analytics import Scope, base_query
-from app.services.llm import prompts
 from app.services.llm.client import LLMError
-from app.services.llm.schemas import Explanation, QueryPlan
+from app.services.llm.schemas import QueryPlan
 
 
 def money(v, cur) -> str:
@@ -352,12 +351,14 @@ def _consistent(answer: str, result: dict) -> bool:
     return not (has_rows and _NO_RESULT.search(answer))
 
 
-def ask(db: Session, llm, ws, question: str) -> dict:
+def ask(db: Session, pm, ws, question: str) -> dict:
     question = question.strip()[:1000]
     try:
         first, last = data_period(db, ws)
-        plan = llm.structured(prompts.CHAT_PLAN_SYSTEM, prompts.chat_plan_user(question, known_entities(db, ws), date.today().isoformat(),
-                                                                                first, last), QueryPlan).data
+        plan = pm.run("question_planning", {
+            "question": question, "today": date.today().isoformat(),
+            "data_period": {"first": first, "last": last} if first and last else None,
+            "known_entities": known_entities(db, ws)}).data
     except LLMError as exc:
         return {"answer": f"The local AI model is unavailable ({exc.code}). Use the dashboards or try again later.",
                 "plan": None, "result": None, "key_points": [], "notes": []}
@@ -370,9 +371,8 @@ def ask(db: Session, llm, ws, question: str) -> dict:
     result = {"kind": "none", "columns": [], "rows": []} if unresolved else execute_plan(db, ws, plan, scope)
     explained = None
     try:
-        explained = llm.structured(prompts.CHAT_EXPLAIN_SYSTEM,
-                                   prompts.chat_explain_user(question, plan.model_dump(), {**result, "rows": result["rows"][:30], "notes": notes}),
-                                   Explanation).data
+        explained = pm.run("answer_explanation", {"question": question, "plan": plan.model_dump(),
+                                                  "result": {**result, "rows": result["rows"][:30], "notes": notes}}).data
     except LLMError:
         pass
     if explained and not _consistent(explained.answer, result):

@@ -2,9 +2,7 @@
 import time
 from decimal import Decimal
 
-from app.services.llm import prompts
 from app.services.llm.client import LLMError
-from app.services.llm.schemas import ClassificationBatch
 
 # narration, direction, expected category
 LABELLED = [
@@ -31,7 +29,7 @@ LABELLED = [
 ]
 
 
-def run(llm, taxonomy: list[dict], batch_size: int = 10) -> dict:
+def run(pm, taxonomy: list[dict], batch_size: int = 10) -> dict:
     correct, latencies, errors, details = 0, [], 0, []
     started = time.monotonic()
     for start in range(0, len(LABELLED), batch_size):
@@ -40,7 +38,7 @@ def run(llm, taxonomy: list[dict], batch_size: int = 10) -> dict:
                    for i, (n, d, _) in enumerate(batch)]
         t0 = time.monotonic()
         try:
-            res = llm.structured(prompts.CLASSIFY_SYSTEM, prompts.classify_user(taxonomy, payload), ClassificationBatch)
+            res = pm.run("transaction_categorization", {"taxonomy": taxonomy, "transactions": payload}, item_count=len(batch))
         except LLMError as exc:
             errors += len(batch)
             details.append({"error": str(exc)[:200]})
@@ -55,12 +53,12 @@ def run(llm, taxonomy: list[dict], batch_size: int = 10) -> dict:
                             "confidence": got.confidence if got else None, "correct": ok})
     memory_mb = None
     try:
-        for m in llm.running():
-            if m.get("name") == llm.model or m.get("model") == llm.model:
+        for m in pm.llm.running():
+            if m.get("name") == pm.model or m.get("model") == pm.model:
                 memory_mb = int(m.get("size", 0) / 1024 / 1024)
     except Exception:  # noqa: BLE001
         pass
     return {"sample_size": len(LABELLED), "category_accuracy": Decimal(correct) / Decimal(len(LABELLED)),
             "avg_latency_ms": int(sum(latencies) / len(latencies)) if latencies else None,
             "total_seconds": Decimal(str(round(time.monotonic() - started, 2))), "model_memory_mb": memory_mb,
-            "details": {"items": details, "errors": errors, "batch_size": batch_size}}
+            "details": {"items": details, "errors": errors, "batch_size": batch_size, "engine": pm.engine}}

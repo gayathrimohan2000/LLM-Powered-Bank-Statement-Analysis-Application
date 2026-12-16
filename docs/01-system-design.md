@@ -126,17 +126,20 @@ sequenceDiagram
   API->>DB: uploaded_files (+duplicate detection by hash)
   API->>W: process_file(file_id) per file (independent)
   W->>W: format parser → segments (rows/lines, page, row no.)
-  W->>LLM: structure mapping / chunked extraction
-  W->>LLM: personal, account, statement metadata
+  Note over W,LLM: every LLM call = PromptManager.run(prompt_id, data):<br/>structured JSON prompt → Ollama (format = output schema)<br/>→ JSON Schema + Pydantic → retry → ai_call_logs
+  W->>LLM: statement_structure → column_mapping (tables) / transaction_extraction (text, OCR)
+  W->>LLM: personal_information, bank_account
   W->>W: ground every value in source, parse dates/amounts, balance chain
-  W->>DB: extraction_staging (entities encrypted)
+  W->>DB: extraction_staging (entities encrypted, prompt provenance)
+  W->>LLM: relationship_identification (temporary refs only; backend validates)
   alt identifiable account
     W->>DB: resolve bank/account/person, statement, dedupe, transactions, sources (1 tx)
+    W->>LLM: duplicate_identification for weak matches (opinion on the review)
   else masked/missing account
     W->>DB: manual_review_queue (account_verification)
   end
-  W->>LLM: batch categorisation (cache first)
-  W->>DB: transaction_classifications (history, is_current)
+  W->>LLM: transaction_categorization (cache first) → subcategory_identification
+  W->>DB: transaction_classifications (history, is_current, prompt tag)
   W->>LLM: own-account transfer judgement for rule-generated candidates
   W->>DB: transfer_matches / review items
   U->>API: dashboards, drill-down, chat, reports (SQL aggregates)
@@ -262,10 +265,11 @@ erDiagram
 │   │   ├── schemas/           # Pydantic API schemas
 │   │   ├── services/
 │   │   │   ├── extraction/    # format parsers + OCR → ExtractedDocument
-│   │   │   ├── llm/           # Ollama client, prompt templates, output schemas
+│   │   │   ├── llm/           # Ollama client, Prompt Manager + registry, output schemas, legacy engine
 │   │   │   └── *.py           # understanding, staging, ingestion, classification, transfers,
 │   │   │                      # analytics, chat, insights, reports, review, audit
 │   │   └── workers/           # Celery app + tasks
+│   ├── prompts/               # structured JSON prompts (+ _meta: prompt meta-schema, platform policy)
 │   ├── alembic/               # migrations
 │   ├── scripts/               # sample generator, schema dump, LLM evaluation
 │   └── tests/

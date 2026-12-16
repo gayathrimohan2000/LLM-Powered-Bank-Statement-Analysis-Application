@@ -19,13 +19,11 @@ from app.models import (
     AIModelSetting, Category, CategorySuggestion, ClassificationCache, ManualReviewItem, Subcategory, Transaction,
     TransactionClassification,
 )
-from app.services.llm import prompts
 from app.services.llm.client import LLMError
-from app.services.llm.schemas import ClassificationBatch, TxnClassification
+from app.services.llm.schemas import TxnClassification
 from app.services.review_queue import create_review
 
 log = logging.getLogger(__name__)
-PROMPT_VERSION = prompts.PROMPT_VERSIONS["classify"]
 NO_CACHE_TYPES = {"transfer"}  # person-to-person counterparties are personal data: never cached
 
 
@@ -77,7 +75,7 @@ def _direction_error(r: TxnClassification | None, txn: Transaction, tax: "Taxono
     return None
 
 
-def _correct_directions(llm, tax: "Taxonomy", batch: list[Transaction], payload: list[dict], by_id: dict) -> dict:
+def _correct_directions(pm, tax: "Taxonomy", batch: list[Transaction], payload: list[dict], by_id: dict) -> dict:
     """One correction round for answers that are impossible for the transaction's direction (e.g. Salary for a
     debit). The model is told exactly what was wrong; its new answer still goes through full validation."""
     retry = []
@@ -88,12 +86,51 @@ def _correct_directions(llm, tax: "Taxonomy", batch: list[Transaction], payload:
     if not retry:
         return {}
     try:
-        res = llm.structured(prompts.CLASSIFY_SYSTEM, prompts.classify_user(tax.for_prompt(), retry), ClassificationBatch)
+        res = pm.run("transaction_categorization", {"taxonomy": tax.for_prompt(), "transactions": retry}, item_count=len(retry))
     except LLMError as exc:
         log.warning("direction correction round failed: %s", exc)
         return {}
     wanted = {t["transaction_id"] for t in retry}
     return {r.transaction_id: r for r in res.data.results if r.transaction_id in wanted}
+
+
+def _refine_subcategories(pm, tax: "Taxonomy", batch: list[Transaction], payload: list[dict], by_id: dict) -> tuple[dict, str | None]:
+    """Second pass (subcategory_identification) for answers whose category is valid but whose subcategory is missing or
+    does not belong to it. Only that category's subcategories are offered; the answer must be one of them."""
+    groups: dict[uuid.UUID, list[int]] = {}
+    for i, txn in enumerate(batch):
+        r = by_id.get(f"t{i}")
+        cat = tax.categories.get((r.category or "").strip().lower()) if r else None
+        subs = tax.subs.get(cat.category_id, {}) if cat else {}
+        if (cat is None or cat is tax.uncategorized or not subs or _direction_error(r, txn, tax)
+                or (r.subcategory and r.subcategory.strip().lower() in subs)):
+            continue
+        groups.setdefault(cat.category_id, []).append(i)
+    if not groups:
+        return {}, None
+    refined, tag = {}, None
+    for cat_id, idxs in groups.items():
+        cat = next(c for c in tax.categories.values() if c.category_id == cat_id)
+        subs = tax.subs[cat_id]
+        data = {"category": cat.category_name, "category_description": cat.description,
+                "subcategories": [x.subcategory_name for x in subs.values()],
+                "transactions": [{"transaction_id": payload[i]["transaction_id"], "narration": payload[i]["narration"],
+                                  "direction": payload[i]["direction"]} for i in idxs]}
+        try:
+            run = pm.run("subcategory_identification", data, item_count=len(idxs))
+        except LLMError as exc:
+            if exc.code == "llm_unavailable":
+                raise
+            log.warning("subcategory pass failed: %s", exc.code)
+            continue
+        if not run.called_llm:
+            return {}, None
+        tag = run.tag
+        wanted = {payload[i]["transaction_id"] for i in idxs}
+        for choice in run.data.results:
+            if choice.transaction_id in wanted and choice.subcategory and choice.subcategory.strip().lower() in subs:
+                refined[choice.transaction_id] = subs[choice.subcategory.strip().lower()].subcategory_name
+    return refined, tag
 
 
 # Words that carry no identity on their own: a narration made only of these (plus numbers) is never grouped.
@@ -111,11 +148,11 @@ def group_key(ws, txn: Transaction) -> str | None:
 
 
 def _apply(db: Session, ws, txn: Transaction, r: TxnClassification, tax: "Taxonomy", threshold: Decimal, res, use_cache: bool,
-           stats: dict, same_as: Transaction | None) -> None:
+           stats: dict, same_as: Transaction | None, prompt_version: str) -> None:
     v = validate_result(r, txn, tax, threshold)
     if same_as is not None:
         v.reason = f"{v.reason} (same narration pattern as another transaction in this batch)"[:1000]
-    c = _store(db, ws, txn, v, res.model, res.model_version)
+    c = _store(db, ws, txn, v, res.model, res.model_version, prompt_version=prompt_version)
     stats["ai"] += 1
     if v.suggestion:
         _record_suggestion(db, ws, v.suggestion[0], v.suggestion[1], txn, v.reason)
@@ -212,13 +249,14 @@ def validate_result(r: TxnClassification, txn: Transaction, tax: Taxonomy, thres
                      "ai_needs_review" if needs_review else "ai_classified", suggestion)
 
 
-def _store(db: Session, ws, txn: Transaction, v: Validated, model: str, model_version: str | None, status: str | None = None) -> TransactionClassification:
+def _store(db: Session, ws, txn: Transaction, v: Validated, model: str, model_version: str | None, status: str | None = None,
+           prompt_version: str = "cache") -> TransactionClassification:
     db.execute(update(TransactionClassification).where(TransactionClassification.transaction_id == txn.transaction_id,
                                                        TransactionClassification.is_current.is_(True)).values(is_current=False))
     c = TransactionClassification(workspace_id=ws, transaction_id=txn.transaction_id, category_id=v.category.category_id,
                                   subcategory_id=v.subcategory.subcategory_id if v.subcategory else None,
                                   merchant_name=v.merchant, confidence_score=v.confidence, classification_reason=v.reason,
-                                  model_name=model, model_version=model_version, prompt_version=PROMPT_VERSION,
+                                  model_name=model, model_version=model_version, prompt_version=prompt_version[:120],
                                   classification_status=status or v.status, needs_review=v.needs_review,
                                   manually_verified=False, is_current=True)
     db.add(c)
@@ -249,7 +287,7 @@ def _record_suggestion(db: Session, ws, name: str, sub: str | None, txn: Transac
 
 def _txn_payload(i: int, txn: Transaction) -> dict:
     amount = txn.debit_amount if txn.transaction_type == "debit" else txn.credit_amount
-    return {"transaction_id": f"t{i}", "narration": redact_for_llm(txn.description), "direction": txn.transaction_type,
+    return {"transaction_id": f"t{i}", "narration": redact_for_llm(txn.description)[:2000], "direction": txn.transaction_type,
             "amount": str(amount), "currency": txn.currency}
 
 
@@ -268,7 +306,7 @@ def pending_transactions(db: Session, ws, statement_id=None, transaction_ids=Non
     return list(db.scalars(q.order_by(Transaction.transaction_date, Transaction.source_order)))
 
 
-def classify_transactions(db: Session, llm, ws, txns: list[Transaction], *, progress: Callable[[int, int, int], None] = lambda *a: None,
+def classify_transactions(db: Session, pm, ws, txns: list[Transaction], *, progress: Callable[[int, int, int], None] = lambda *a: None,
                           cancelled: Callable[[], bool] = lambda: False) -> dict:
     """Returns counts. Commits after each batch so progress survives failures."""
     tax = load_taxonomy(db, ws)
@@ -289,7 +327,7 @@ def classify_transactions(db: Session, llm, ws, txns: list[Transaction], *, prog
                 v = Validated(cat, sub, _grounded(entry.merchant_name, txn.description), entry.payment_channel, None,
                               Decimal(entry.confidence_score), f"Reused validated classification of an identical narration pattern ({entry.source}).",
                               False, "cache_reused", None)
-                _store(db, ws, txn, v, llm.model, None, status="cache_reused")
+                _store(db, ws, txn, v, pm.model, None, status="cache_reused", prompt_version="cache")
                 entry.hit_count += 1
                 stats["cache"] += 1
                 continue
@@ -313,7 +351,7 @@ def classify_transactions(db: Session, llm, ws, txns: list[Transaction], *, prog
         batch_members = sum(len(members_of[id(t)]) for t in batch)
         payload = [_txn_payload(i, t) for i, t in enumerate(batch)]
         try:
-            res = llm.structured(prompts.CLASSIFY_SYSTEM, prompts.classify_user(tax.for_prompt(), payload), ClassificationBatch)
+            res = pm.run("transaction_categorization", {"taxonomy": tax.for_prompt(), "transactions": payload}, item_count=len(batch))
         except LLMError as exc:
             log.error("classification batch failed: %s", exc)
             stats["failed"] += batch_members
@@ -323,14 +361,20 @@ def classify_transactions(db: Session, llm, ws, txns: list[Transaction], *, prog
                 raise
             continue
         by_id = {r.transaction_id: r for r in res.data.results}
-        by_id.update(_correct_directions(llm, tax, batch, payload, by_id))
+        by_id.update(_correct_directions(pm, tax, batch, payload, by_id))
+        refined, sub_tag = _refine_subcategories(pm, tax, batch, payload, by_id)
         for i, leader in enumerate(batch):
             r = by_id.get(f"t{i}")
+            version = res.tag
             if r is None:  # model skipped it → Uncategorized + review
                 r = TxnClassification(transaction_id=f"t{i}", category="Uncategorized", merchant=None, confidence=0.0,
                                       reason="Model returned no result for this transaction", needs_review=True)
+            elif f"t{i}" in refined:
+                r = r.model_copy(update={"subcategory": refined[f"t{i}"]})
+                version = f"{res.tag}+{sub_tag}"
             for txn in members_of[id(leader)]:
-                _apply(db, ws, txn, r, tax, threshold, res, use_cache, stats, same_as=None if txn is leader else leader)
+                _apply(db, ws, txn, r, tax, threshold, res, use_cache, stats, same_as=None if txn is leader else leader,
+                       prompt_version=version)
         db.commit()
         done += batch_members
         progress(done, stats["total"], stats["failed"])

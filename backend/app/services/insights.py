@@ -7,9 +7,7 @@ from sqlalchemy.orm import Session
 from app.services import analytics
 from app.services.analytics import Scope, base_query
 from app.services.chat import money
-from app.services.llm import prompts
 from app.services.llm.client import LLMError
-from app.services.llm.schemas import InsightNarrative
 
 
 def compute_facts(db: Session, ws, s: Scope) -> dict:
@@ -60,12 +58,12 @@ def compute_facts(db: Session, ws, s: Scope) -> dict:
     }
 
 
-def generate(db: Session, llm, ws, s: Scope) -> dict:
+def generate(db: Session, pm, ws, s: Scope) -> dict:
     facts = compute_facts(db, ws, s)
     if facts.get("empty"):
         return {"facts": facts, "narrative": None, "error": None}
     try:
-        res = llm.structured(prompts.INSIGHTS_SYSTEM, prompts.insights_user(facts), InsightNarrative)
-        return {"facts": facts, "narrative": res.data.model_dump(), "model": res.model, "error": None}
+        res = pm.run("financial_insights", {"facts": facts})
+        return {"facts": facts, "narrative": res.data.model_dump(), "model": res.model, "prompt_version": res.tag, "error": None}
     except LLMError as exc:
         return {"facts": facts, "narrative": None, "error": f"AI narrative unavailable ({exc.code}); facts are shown."}

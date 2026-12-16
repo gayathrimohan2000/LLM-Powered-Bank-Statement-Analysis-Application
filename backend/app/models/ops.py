@@ -58,6 +58,10 @@ class ExtractionStaging(Base):
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="extracted")
     structure: Mapped[dict | None] = mapped_column(JSONB)
     entities_encrypted: Mapped[str | None] = mapped_column(Text)
+    # {prompt_id: version, ..., "model": name, "model_version": digest, "engine": json|legacy_text}
+    ai_provenance: Mapped[dict | None] = mapped_column(JSONB)
+    # Validated relationship_identification suggestions (refs already resolved to ids by the backend)
+    relationship_suggestions: Mapped[dict | None] = mapped_column(JSONB)
     statement_info: Mapped[dict | None] = mapped_column(JSONB)
     transactions: Mapped[list | None] = mapped_column(JSONB)
     transaction_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -133,6 +137,8 @@ class AIModelSetting(Base):
     max_retries: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
     chunk_size_lines: Mapped[int] = mapped_column(Integer, nullable=False, default=40)
     enable_cache: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # json = structured JSON prompts (backend/prompts); legacy_text = frozen plain-text baseline, for A/B evaluation only
+    prompt_engine: Mapped[str] = mapped_column(String(20), nullable=False, default="json", server_default="json")
     updated_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.user_id", ondelete="SET NULL"))
     updated_at: Mapped[datetime] = updated_ts()
     __table_args__ = (
@@ -142,6 +148,7 @@ class AIModelSetting(Base):
         CheckConstraint("batch_size BETWEEN 1 AND 50", name="batch_size"),
         CheckConstraint("max_concurrency BETWEEN 1 AND 8", name="max_concurrency"),
         CheckConstraint("chunk_size_lines BETWEEN 10 AND 200", name="chunk_size"),
+        CheckConstraint("prompt_engine IN ('json', 'legacy_text')", name="prompt_engine"),
     )
 
 

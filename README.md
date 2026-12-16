@@ -18,19 +18,21 @@ It does not use or depend on any other application. All AI inference runs on a l
 
 **Input formats.** Upload CSV, XLS, XLSX, JSON, XML, text PDFs, scanned PDFs (OCR) and TXT. Several files can be uploaded at once, and one file may hold several accounts or statements. Each file shows its own live status.
 
+**Structured JSON prompts.** Every AI step uses its own versioned JSON prompt in `backend/prompts/`. Each prompt has a role, an objective, instructions, an input and an output JSON Schema, validation rules, examples and error handling. A central Prompt Manager validates the input, sends the prompt to the local model with the output schema as a decoding constraint, validates the reply with JSON Schema and Pydantic, retries invalid answers and logs the prompt and model version of every call. Admins can view, edit, validate, test, version, activate and restore prompts under **AI settings → Prompts**, with no Python change.
+
 **Statement understanding.** The LLM reads the header and a sample of rows and maps the layout: which column is the date, the debit and so on. Deterministic code then applies that mapping to every row. For unstructured text and OCR output, the LLM extracts transactions in chunks. Every value the LLM returns must appear in the source document, or it is discarded, and every result is validated with Pydantic. Missing values stay `NULL`, never invented.
 
 **Normalised storage.** One table per entity type, never one per file or person. PAN and account numbers are encrypted, and keyed fingerprints are used for matching.
 
 **Entity resolution.**
 - People are matched by PAN, then by account and name, then by name and date of birth.
-- Similar names alone only raise a review item; they are never merged automatically.
+- Similar names alone only raise a review item; they are never merged automatically. The LLM gives an opinion (same person or not, with a reason) using only temporary refs, and the backend rejects any suggestion that contradicts PAN, DOB or account evidence.
 - A masked account number is never treated as a unique identifier.
 
 **Duplicates and overlap.**
 - An identical file upload is detected.
 - Rows that overlap with an earlier statement are linked to the existing transaction rather than duplicated.
-- Weak matches go to review.
+- Weak matches go to review, with the LLM's same/different opinion for each pair. The AI never deletes or merges transactions.
 
 **AI categorisation.**
 - Uses 23 editable categories, each with subcategories and merchant extraction.
@@ -105,13 +107,19 @@ After the first registration, set `ALLOW_REGISTRATION=false` and add further use
 - the same name with a different PAN
 - a joint account
 - a prompt-injection narration
+- an alternative export of an earlier month from a different bank template (weak duplicates)
+- a second person at another bank, with unknown merchants
+- a statement with no account holder named
 
-The expected results are in `samples/ground_truth.json`. Upload them on the **Upload** page, or run the automated evaluation:
+The expected results are in `samples/ground_truth.json`. Upload them on the **Upload** page, or run the automated evaluation against the real model:
 
 ```bash
 docker compose run --rm -v "$PWD/samples:/samples:ro" -v "$PWD/docs/evaluation:/out" backend \
-  python scripts/evaluate_llm.py --base http://frontend/api --samples /samples --out /out/report.json
+  python scripts/evaluate_llm.py --base http://backend:8000/api --samples /samples --out /out/report.json \
+  [--prompt-engine json|legacy_text] [--only 01,02]
 ```
+
+The report covers extraction, metadata, categories and subcategories, relationships, duplicates, Q&A plans, insights, manual-review rate, JSON validity, retries, tokens and time. `--prompt-engine legacy_text` replays the previous plain-text prompts on the same model for an A/B comparison; see [docs/06-prompt-comparison-report.md](docs/06-prompt-comparison-report.md).
 
 To regenerate the samples, run `docker compose run --rm -v "$PWD/samples:/samples" backend python scripts/generate_samples.py /samples`.
 
@@ -126,8 +134,16 @@ docker compose run --rm -v "$PWD/backend:/app" -v "$PWD/samples:/samples:ro" bac
 
 | Suite | Covers |
 |---|---|
-| `tests/test_units.py` (42) | Crypto, masking, amount/date parsing, header mapping, balance chain, reconciliation, every parser including real Tesseract OCR, XXE blocking, the formula-injection guard and LLM output validation |
-| `tests/test_pipeline.py` (20) | End to end through the HTTP API: every format, duplicates and overlap, person resolution, masked-account review, categorisation and the review threshold, manual verification surviving reclassification, transfers, dashboard totals checked against ground truth, currency separation, reports exporting all rows, chat, RBAC, workspace isolation, prompt injection and deletion |
+| `tests/test_units.py` | Crypto, masking, amount/date parsing, header mapping, balance chain, reconciliation, every parser including real Tesseract OCR, XXE blocking, the formula-injection guard and LLM output validation |
+| `tests/test_pipeline.py` | End to end through the HTTP API: every format, duplicates and overlap, person resolution, masked-account review, categorisation and the review threshold, manual verification surviving reclassification, transfers, dashboard totals checked against ground truth, currency separation, reports exporting all rows, chat, RBAC, workspace isolation, prompt injection and deletion |
+| `tests/test_prompts.py` | Every prompt file against the meta-schema and the Pydantic contract, rendering, input rejection, schema enforcement and retry, Prompt Management API (edit, validate, test, activate, restore, RBAC, workspace isolation, audit), relationship validation (invented refs rejected, joint accounts, a missing holder), weak duplicates, subcategory pass, call statistics and the legacy engine |
+| `tests/test_llm_live.py` | **Real local model** (skipped unless `LIVE_LLM=1`): every prompt example, prompt injection, unknown merchants, a missing holder, exact amounts, no invented refs, off-topic questions |
+
+Run the live-model tests with:
+
+```bash
+docker compose run --rm -e LIVE_LLM=1 -v "$PWD/backend:/app" backend python -m pytest tests/test_llm_live.py -q
+```
 
 The fake LLM is used only by the tests. Real model quality is measured separately with `scripts/evaluate_llm.py`; see [docs/evaluation/](docs/evaluation/).
 
@@ -146,6 +162,7 @@ Go to **AI settings**, pick any model installed in Ollama, and use **Test connec
 | [docs/01-system-design.md](docs/01-system-design.md) | Environment evaluation, assumptions, architecture, workflow, ER diagram, folder structure |
 | [docs/02-deployment.md](docs/02-deployment.md) | Deployment, configuration, operations, backup, hardware sizing, troubleshooting |
 | [docs/03-api.md](docs/03-api.md) | API overview with request and response examples |
-| [docs/04-ai-and-prompts.md](docs/04-ai-and-prompts.md) | How the LLM is used, prompt templates, validation, safety rules |
+| [docs/04-ai-and-prompts.md](docs/04-ai-and-prompts.md) | Structured JSON prompts, Prompt Manager, Prompt Management UI, validation, safety rules |
 | [docs/05-checklists.md](docs/05-checklists.md) | Implementation and testing checklists, acceptance status, known limitations |
+| [docs/06-prompt-comparison-report.md](docs/06-prompt-comparison-report.md) | Test report: legacy text prompts vs structured JSON prompts on the same data and model |
 | [db/schema.sql](db/schema.sql) | The generated PostgreSQL schema |

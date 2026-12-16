@@ -9,7 +9,7 @@ from app.schemas.api import AISettingsIn, AISettingsOut, BenchmarkOut
 from app.services import audit, benchmark
 from app.services.classification import load_taxonomy
 from app.services.llm.client import LLMError, get_llm
-from app.services.llm.schemas import Explanation
+from app.services.llm.prompt_manager import get_prompt_manager
 
 router = APIRouter(prefix="/settings/ai", tags=["AI settings"])
 
@@ -58,20 +58,22 @@ def models(ctx: WorkspaceContext = Depends(require("view")), db: Session = Depen
 
 @router.post("/test", summary="Round-trip a small structured request to the configured model")
 def test(ctx: WorkspaceContext = Depends(require("view")), db: Session = Depends(get_db)):
-    llm = get_llm(db, ctx.workspace_id)
+    pm = get_prompt_manager(db, ctx.workspace_id)
     try:
-        res = llm.structured("Reply with a short greeting in 'answer' and an empty key_points list.", "Hello", Explanation)
-        return {"ok": True, "model": res.model, "model_version": res.model_version, "latency_ms": res.duration_ms, "reply": res.data.answer}
+        res = pm.run("connection_test", {"message": "Hello"})
+        return {"ok": True, "model": res.model, "model_version": res.model_version, "latency_ms": res.duration_ms, "reply": res.data.answer,
+                "prompt_version": res.tag, "engine": pm.engine}
     except LLMError as exc:
         return {"ok": False, "error": f"{exc.code}: {exc}"}
 
 
 @router.post("/benchmark", response_model=BenchmarkOut, summary="Benchmark category accuracy, latency and memory of the configured model")
 def run_benchmark(ctx: WorkspaceContext = Depends(require("manage_settings")), db: Session = Depends(get_db)):
-    llm = get_llm(db, ctx.workspace_id)
+    pm = get_prompt_manager(db, ctx.workspace_id)
+    llm = pm.llm
     tax = load_taxonomy(db, ctx.workspace_id)
     s = _settings(db, ctx.workspace_id)
-    result = benchmark.run(llm, tax.for_prompt(), batch_size=s.batch_size)
+    result = benchmark.run(pm, tax.for_prompt(), batch_size=s.batch_size)
     if result["avg_latency_ms"] is None:
         raise HTTPException(503, "Model unavailable; benchmark could not run")
     b = ModelBenchmark(workspace_id=ctx.workspace_id, model_name=llm.model, **result)

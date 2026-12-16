@@ -16,9 +16,7 @@ from sqlalchemy.orm import Session, aliased
 from app.core.crypto import redact_for_llm
 from app.models import AccountHolder, BankAccount, Transaction, TransferMatch
 from app.services.classification import ai_settings
-from app.services.llm import prompts
 from app.services.llm.client import LLMError
-from app.services.llm.schemas import TransferBatch
 from app.services.review_queue import create_review
 
 log = logging.getLogger(__name__)
@@ -65,7 +63,7 @@ def candidate_pairs(db: Session, ws, limit: int = 500) -> list[dict]:
     return out
 
 
-def detect_transfers(db: Session, llm, ws) -> dict:
+def detect_transfers(db: Session, pm, ws) -> dict:
     settings = ai_settings(db, ws)
     threshold = Decimal(settings.transfer_threshold) if settings else Decimal("0.75")
     cands = candidate_pairs(db, ws)
@@ -80,12 +78,12 @@ def detect_transfers(db: Session, llm, ws) -> dict:
     for start in range(0, len(pairs), 8):
         batch = pairs[start:start + 8]
         payload = [{"pair_id": f"p{i}", "amount": str(p["amount"]), "debit_date": str(p["d_date"]), "credit_date": str(p["c_date"]),
-                    "debit_narration": redact_for_llm(p["d_desc"]), "credit_narration": redact_for_llm(p["c_desc"]),
+                    "debit_narration": redact_for_llm(p["d_desc"])[:2000], "credit_narration": redact_for_llm(p["c_desc"])[:2000],
                     "evidence": {"same_owner_verified": True, "reference_match": p["ref_match"],
                                  "narration_mentions_other_account": p["mentions_other_account"], "days_apart": int(p["gap"])}}
                    for i, p in enumerate(batch)]
         try:
-            res = llm.structured(prompts.TRANSFER_SYSTEM, prompts.transfer_user(payload), TransferBatch)
+            res = pm.run("own_account_transfer", {"pairs": payload}, item_count=len(batch))
             judgements = {j.pair_id: j for j in res.data.judgements}
         except LLMError as exc:
             log.warning("transfer judgement failed: %s", exc)
@@ -100,7 +98,7 @@ def detect_transfers(db: Session, llm, ws) -> dict:
             else:
                 stats["rejected"] += 1
                 continue
-            reason = (j.reason if j else "LLM judgement unavailable") + \
+            reason = (f"[{res.tag}] {j.reason}" if j else "LLM judgement unavailable") + \
                 f" | evidence: ref_match={p['ref_match']}, mentions_account={p['mentions_other_account']}, days_apart={p['gap']}"
             m = TransferMatch(workspace_id=ws, debit_transaction_id=p["d_id"], credit_transaction_id=p["c_id"],
                               matching_amount=p["amount"], matching_reason=reason[:2000],

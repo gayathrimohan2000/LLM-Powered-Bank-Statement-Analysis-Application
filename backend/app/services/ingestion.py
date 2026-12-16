@@ -30,6 +30,7 @@ from app.models import (
     TransactionSource, UploadedFile,
 )
 from app.services.normalization import reconcile
+from app.services.relationships import ownership_for, person_opinions
 from app.services.review_queue import create_review
 
 TITLES = re.compile(r"\b(mr|mrs|ms|miss|dr|shri|smt|kumari|m/s|prof)\b\.?", re.I)
@@ -49,6 +50,7 @@ class FinalizeOutcome:
     new_transactions: int = 0
     duplicate_transactions: int = 0
     new_person_ids: list[uuid.UUID] = field(default_factory=list)
+    duplicate_review_id: uuid.UUID | None = None
 
 
 def normalize_name(name: str | None) -> str | None:
@@ -304,7 +306,8 @@ def ingest_transactions(db: Session, ws, account: BankAccount, statement: BankSt
             if mtype == "overlap_weak":
                 weak.append({"transaction_id": str(match.transaction_id), "existing_description": match.description,
                              "new_description": t["description"], "date": t["transaction_date"], "amount": str(amount),
-                             "row_number": t.get("row_number")})
+                             "direction": ttype, "row_number": t.get("row_number"),
+                             "narration_similarity": int(fuzz.token_set_ratio(_norm_desc(match.description), _norm_desc(t["description"])))})
             continue
         while fp in all_fps:  # pathological collision: keep both records
             fp = global_hash("txn-collision", fp)
@@ -368,11 +371,12 @@ def finalize_segment(db: Session, staging: ExtractionStaging, resolution: dict |
 
     # ---- people
     holders = [h for h in entities.get("holders", []) if h.get("full_name") or h.get("pan_number")]
+    suggestions = staging.relationship_suggestions if isinstance(staging.relationship_suggestions, dict) else None
     prior_holders = list(db.scalars(select(AccountHolder).where(AccountHolder.account_id == account.account_id,
                                                                 AccountHolder.verification_status != "rejected")))
     for i, h in enumerate(holders):
         person, created, reason = resolve_person(db, ws, h, account)
-        ownership = "joint" if len(holders) > 1 else "primary"
+        ownership = ownership_for(i, holders, info, suggestions)
         is_new_link = not any(ph.person_id == person.person_id for ph in prior_holders)
         trusted = not account.is_masked or account.verification_status == "verified"
         status = "auto_verified" if trusted and (account_created or not prior_holders) else "pending_review"
@@ -393,7 +397,7 @@ def finalize_segment(db: Session, staging: ExtractionStaging, resolution: dict |
                                                            "same_dob": bool(person.date_of_birth and person.date_of_birth == o.date_of_birth),
                                                            "both_have_pan": bool(person.pan_fingerprint and o.pan_fingerprint),
                                                            "pan_masked": mask_pan(decrypt(o.pan_number))} for o in similar]},
-                              priority=40)
+                              ai_result=_opinions(similar, i, suggestions), priority=40)
         if is_new_link and link.verification_status == "pending_review":
             create_review(db, ws, "unverified_account_ownership",
                           f"Confirm '{person.full_name}' as holder of account XXXX{account.account_last4 or ''}",
@@ -415,10 +419,10 @@ def finalize_segment(db: Session, staging: ExtractionStaging, resolution: dict |
         statement.processing_status = "duplicate"
     outcome.new_transactions, outcome.duplicate_transactions = new, dup
     if weak:
-        create_review(db, ws, "potential_duplicate",
+        outcome.duplicate_review_id = create_review(db, ws, "potential_duplicate",
                       f"{len(weak)} transaction(s) matched an earlier statement only by date/amount and similar narration",
                       entity_type="statement", entity_id=statement.statement_id, file_id=staging.file_id,
-                      source_data={"statement_id": str(statement.statement_id), "matches": weak[:200]}, priority=45)
+                      source_data={"statement_id": str(statement.statement_id), "matches": weak[:200]}, priority=45).review_id
     if statement.reconciliation_status == "mismatch":
         create_review(db, ws, "extraction_error",
                       "Opening balance + transactions does not equal closing balance",
@@ -431,6 +435,11 @@ def finalize_segment(db: Session, staging: ExtractionStaging, resolution: dict |
     staging.status, staging.statement_id = "finalized", statement.statement_id
     db.flush()
     return outcome
+
+
+def _opinions(similar: list, index: int, suggestions: dict | None) -> dict | None:
+    ops = person_opinions([str(o.person_id) for o in similar], index, suggestions)
+    return {"opinions": ops} if ops else None
 
 
 def file_status_rollup(db: Session, file: UploadedFile) -> None:

@@ -31,6 +31,14 @@ class LLMTimeout(LLMError):
 class LLMInvalidResponse(LLMError):
     code = "llm_invalid_response"
 
+    def __init__(self, message: str, raw: str | None = None, prompt_tokens: int = 0, output_tokens: int = 0, attempts: int = 0):
+        super().__init__(message)
+        self.raw, self.prompt_tokens, self.output_tokens, self.attempts = raw, prompt_tokens, output_tokens, attempts
+
+
+class SchemaViolation(ValueError):
+    """Raised by an extra validator (JSON Schema) to trigger the same retry-with-feedback path as a Pydantic error."""
+
 
 @dataclass
 class LLMConfig:
@@ -50,6 +58,9 @@ class LLMResult(Generic[T]):
     model_version: str | None
     duration_ms: int
     attempts: int
+    prompt_tokens: int = 0  # summed over all attempts (Ollama prompt_eval_count)
+    output_tokens: int = 0  # summed over all attempts (Ollama eval_count)
+    raw: str | None = None  # the raw JSON text of the accepted answer
 
 
 _semaphores: dict[int, threading.BoundedSemaphore] = {}
@@ -93,11 +104,18 @@ class OllamaClient:
         return _version_cache[self.cfg.model]
 
     # ---------------------------------------------------------------- inference
-    def structured(self, system: str, user: str, schema: type[T]) -> LLMResult[T]:
+    def structured(self, system: str, user: str, schema: type[T], *, format_schema: dict | None = None,
+                   validator: Callable[[object], None] | None = None, temperature: float | None = None) -> LLMResult[T]:
+        """One structured request. `format_schema` (default: the Pydantic schema) constrains decoding; `validator`
+        (e.g. JSON Schema validation) and then `schema` validate the answer. Any validation failure is sent back to
+        the model with the error and retried up to max_retries times."""
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-        attempts = 0
+        attempts = prompt_tokens = output_tokens = 0
         last_err: Exception | None = None
+        content = ""
         started = time.monotonic()
+        fmt = format_schema if format_schema else schema.model_json_schema()
+        temp = self.cfg.temperature if temperature is None else temperature
         while attempts <= self.cfg.max_retries:
             attempts += 1
             content = ""
@@ -109,9 +127,9 @@ class OllamaClient:
                             "model": self.cfg.model,
                             "messages": messages,
                             "stream": False,
-                            "format": schema.model_json_schema(),
+                            "format": fmt,
                             "keep_alive": "15m",
-                            "options": {"temperature": self.cfg.temperature, "num_ctx": self.cfg.num_ctx},
+                            "options": {"temperature": temp, "num_ctx": self.cfg.num_ctx},
                         },
                         timeout=httpx.Timeout(self.cfg.timeout, connect=10),
                     )
@@ -120,13 +138,18 @@ class OllamaClient:
                 resp.raise_for_status()
                 body = resp.json()
                 content = body.get("message", {}).get("content", "")
+                prompt_tokens += body.get("prompt_eval_count") or 0
+                output_tokens += body.get("eval_count") or 0
                 log.info("LLM %s %s: prompt %s tok / %.1fs, output %s tok / %.1fs", self.cfg.model, schema.__name__,
                          body.get("prompt_eval_count"), (body.get("prompt_eval_duration") or 0) / 1e9,
                          body.get("eval_count"), (body.get("eval_duration") or 0) / 1e9)
+                if validator is not None:
+                    validator(json.loads(content))
                 data = schema.model_validate_json(content)
                 return LLMResult(data=data, model=self.cfg.model, model_version=self.model_version(),
-                                 duration_ms=int((time.monotonic() - started) * 1000), attempts=attempts)
-            except (ValidationError, json.JSONDecodeError) as exc:
+                                 duration_ms=int((time.monotonic() - started) * 1000), attempts=attempts,
+                                 prompt_tokens=prompt_tokens, output_tokens=output_tokens, raw=content)
+            except (ValidationError, json.JSONDecodeError, SchemaViolation) as exc:
                 last_err = exc
                 log.warning("LLM invalid JSON (attempt %s): %s", attempts, str(exc)[:300])
                 messages = messages[:2] + [
@@ -146,7 +169,8 @@ class OllamaClient:
                 time.sleep(min(2 ** attempts, 20))
         if isinstance(last_err, LLMError):
             raise last_err
-        raise LLMInvalidResponse(f"LLM returned invalid output after {attempts} attempts: {str(last_err)[:300]}")
+        raise LLMInvalidResponse(f"LLM returned invalid output after {attempts} attempts: {str(last_err)[:300]}",
+                                 raw=content[:20000], prompt_tokens=prompt_tokens, output_tokens=output_tokens, attempts=attempts)
 
 
 # ------------------------------------------------------------------ factory (overridable in tests)

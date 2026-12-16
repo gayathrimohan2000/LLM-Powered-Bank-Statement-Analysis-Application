@@ -1,7 +1,9 @@
-"""Versioned prompt templates. Untrusted document content is always placed inside a
-clearly delimited JSON data block, and every system prompt tells the model to treat it
-as data only. Output is further constrained by JSON schema and validated server-side,
-so an injected instruction cannot change what the backend does."""
+"""FROZEN BASELINE: the original plain-text prompts (before the JSON prompt architecture).
+
+They are NOT used by normal processing. They exist only so the legacy engine
+(app/services/llm/legacy_engine.py) can re-run the old prompts through the same pipeline
+for the before/after comparison (scripts/evaluate_llm.py --prompt-engine legacy_text).
+Do not edit: changing them invalidates the comparison. Active prompts live in backend/prompts/."""
 import json
 
 PROMPT_VERSIONS = {

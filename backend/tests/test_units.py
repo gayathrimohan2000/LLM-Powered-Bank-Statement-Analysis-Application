@@ -272,9 +272,13 @@ def test_text_mode_reads_amounts_from_source_when_model_omits_them():
         {"line_number": nums["18 Jan 2024"], "date": "18 Jan 2024", "description": "JIO PREPAID RECHARGE", "direction": "debit"},
     ]})
 
-    class Stub:
-        def structured(self, system, user, schema):
-            return SimpleNamespace(data=observed)
+    from app.services.llm.client import LLMInvalidResponse
+
+    class Stub:  # stands in for the Prompt Manager
+        def run(self, prompt_id, data, **kw):
+            if prompt_id == "statement_structure":  # layout detection fails -> keyword fallback
+                raise LLMInvalidResponse("bad")
+            return SimpleNamespace(data=observed, called_llm=True, prompt_id=prompt_id, tag=f"{prompt_id}@t", model="m", model_version=None)
 
     seg = SegmentResult(index=0, label="Text", mode="text")
     _understand_text(Stub(), seg, segment, 40, lambda m: None, lambda: False)
@@ -311,3 +315,24 @@ def test_direction_error_message_for_impossible_category():
     msg = _direction_error(r, _txn("UPI/DR/123/SOMEONE", "debit"), _tax())
     assert msg and "debit" in msg and "Salary" in msg
     assert _direction_error(r, _txn("NEFT CR SALARY", "credit"), _tax()) is None
+
+
+def test_json_xml_record_list_without_date_and_amount_is_not_transactions():
+    """Regression: a <Holders> list in XML (header known, no structure step) must be skipped, not reported as a failure."""
+    from types import SimpleNamespace
+    from app.services.extraction.document import Row, Segment
+    from app.services.llm.schemas import ColumnMappingResult
+    from app.services.understanding import SegmentResult, _understand_table
+
+    mapping = ColumnMappingResult(date_column=None, description_columns=["Name"])
+
+    class Stub:
+        def run(self, prompt_id, data, **kw):
+            assert prompt_id == "column_mapping"
+            return SimpleNamespace(data=mapping, called_llm=True, prompt_id=prompt_id, tag="column_mapping@t", model="m", model_version=None)
+
+    segment = Segment(0, "AccountStatement.Holders.Holder", "table", header_known=True,
+                      rows=[Row(["Name", "PAN"], 1), Row(["Anil Mehta", "ABCDE1234F"], 2), Row(["Sunita Mehta", ""], 3)])
+    seg = SegmentResult(index=0, label=segment.label, mode="table")
+    assert _understand_table(Stub(), seg, segment) == []
+    assert seg.status == "not_transactions"
