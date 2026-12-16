@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict avDpf0LD1aDITQNAXrscVsH6SgLf9RsSrSwvIdHv73oP3zQ5ShyPYsr21YgwtRk
+\restrict H2nYczARd5m8Yj5z9wvvZU6xVgXo4ZiaCronZ7lsJwVWHpGMemHRYgpzkK9CrYk
 
 -- Dumped from database version 16.16
 -- Dumped by pg_dump version 16.16
@@ -34,6 +34,7 @@ CREATE TABLE public.account_holders (
     ownership_type character varying(30) NOT NULL,
     verification_status character varying(30) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    case_id uuid NOT NULL,
     CONSTRAINT ck_account_holders_ownership_type CHECK (((ownership_type)::text = ANY ((ARRAY['primary'::character varying, 'joint'::character varying, 'unknown'::character varying])::text[]))),
     CONSTRAINT ck_account_holders_verification_status CHECK (((verification_status)::text = ANY ((ARRAY['verified'::character varying, 'auto_verified'::character varying, 'pending_review'::character varying, 'rejected'::character varying])::text[])))
 );
@@ -60,6 +61,7 @@ CREATE TABLE public.ai_call_logs (
     prompt_tokens integer NOT NULL,
     output_tokens integer NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    case_id uuid,
     CONSTRAINT ck_ai_call_logs_call_status CHECK (((status)::text = ANY ((ARRAY['ok'::character varying, 'invalid_response'::character varying, 'timeout'::character varying, 'unavailable'::character varying, 'error'::character varying, 'input_invalid'::character varying])::text[])))
 );
 
@@ -96,6 +98,15 @@ CREATE TABLE public.ai_model_settings (
 
 
 --
+-- Name: alembic_version; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.alembic_version (
+    version_num character varying(32) NOT NULL
+);
+
+
+--
 -- Name: audit_logs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -109,7 +120,8 @@ CREATE TABLE public.audit_logs (
     before_data jsonb,
     after_data jsonb,
     ip_address character varying(64),
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    case_id uuid
 );
 
 
@@ -133,6 +145,7 @@ CREATE TABLE public.bank_accounts (
     verification_status character varying(30) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    case_id uuid NOT NULL,
     CONSTRAINT ck_bank_accounts_currency_iso CHECK (((currency IS NULL) OR ((currency)::text ~ '^[A-Z]{3}$'::text))),
     CONSTRAINT ck_bank_accounts_verification_status CHECK (((verification_status)::text = ANY ((ARRAY['verified'::character varying, 'auto_verified'::character varying, 'pending_review'::character varying, 'rejected'::character varying])::text[])))
 );
@@ -161,6 +174,7 @@ CREATE TABLE public.bank_statements (
     reconciliation_status character varying(20) NOT NULL,
     processing_status character varying(30) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    case_id uuid NOT NULL,
     CONSTRAINT ck_bank_statements_period_order CHECK (((end_date IS NULL) OR (start_date IS NULL) OR (end_date >= start_date))),
     CONSTRAINT ck_bank_statements_processing_status CHECK (((processing_status)::text = ANY ((ARRAY['finalized'::character varying, 'classifying'::character varying, 'completed'::character varying, 'duplicate'::character varying])::text[]))),
     CONSTRAINT ck_bank_statements_reconciliation_status CHECK (((reconciliation_status)::text = ANY ((ARRAY['balanced'::character varying, 'mismatch'::character varying, 'unknown'::character varying])::text[]))),
@@ -178,6 +192,36 @@ CREATE TABLE public.banks (
     normalized_name character varying(255) NOT NULL,
     bank_code character varying(50),
     created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: case_number_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.case_number_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: cases; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cases (
+    case_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    case_number character varying(30) NOT NULL,
+    name character varying(200) NOT NULL,
+    description text,
+    status character varying(20) NOT NULL,
+    created_by uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT ck_cases_status CHECK (((status)::text = ANY ((ARRAY['open'::character varying, 'closed'::character varying])::text[])))
 );
 
 
@@ -218,6 +262,7 @@ CREATE TABLE public.category_suggestions (
     reviewed_by uuid,
     reviewed_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    case_id uuid NOT NULL,
     CONSTRAINT ck_category_suggestions_status CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'approved'::character varying, 'rejected'::character varying])::text[])))
 );
 
@@ -240,6 +285,7 @@ CREATE TABLE public.classification_cache (
     hit_count integer NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    case_id uuid NOT NULL,
     CONSTRAINT ck_classification_cache_source CHECK (((source)::text = ANY ((ARRAY['ai_validated'::character varying, 'manual'::character varying])::text[])))
 );
 
@@ -269,6 +315,7 @@ CREATE TABLE public.extraction_staging (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     ai_provenance jsonb,
     relationship_suggestions jsonb,
+    case_id uuid NOT NULL,
     CONSTRAINT ck_extraction_staging_mode CHECK (((extraction_mode)::text = ANY ((ARRAY['table'::character varying, 'text'::character varying])::text[]))),
     CONSTRAINT ck_extraction_staging_status CHECK (((status)::text = ANY ((ARRAY['extracted'::character varying, 'needs_review'::character varying, 'finalized'::character varying, 'rejected'::character varying, 'failed'::character varying])::text[])))
 );
@@ -295,6 +342,7 @@ CREATE TABLE public.manual_review_queue (
     resolved_by uuid,
     resolved_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    case_id uuid NOT NULL,
     CONSTRAINT ck_manual_review_queue_review_type CHECK (((review_type)::text = ANY ((ARRAY['account_verification'::character varying, 'unidentified_account_holder'::character varying, 'unverified_account_ownership'::character varying, 'possible_duplicate_person'::character varying, 'missing_information'::character varying, 'extraction_error'::character varying, 'potential_duplicate'::character varying, 'low_confidence_classification'::character varying, 'category_suggestion'::character varying, 'uncertain_transfer'::character varying])::text[]))),
     CONSTRAINT ck_manual_review_queue_status CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'approved'::character varying, 'rejected'::character varying, 'corrected'::character varying, 'dismissed'::character varying])::text[])))
 );
@@ -336,6 +384,7 @@ CREATE TABLE public.personal_information (
     verification_status character varying(30) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    case_id uuid NOT NULL,
     CONSTRAINT ck_personal_information_verification_status CHECK (((verification_status)::text = ANY ((ARRAY['verified'::character varying, 'auto_verified'::character varying, 'pending_review'::character varying, 'rejected'::character varying])::text[])))
 );
 
@@ -362,6 +411,7 @@ CREATE TABLE public.processing_jobs (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     started_at timestamp with time zone,
     completed_at timestamp with time zone,
+    case_id uuid NOT NULL,
     CONSTRAINT ck_processing_jobs_counts_nonneg CHECK (((processed_records >= 0) AND (failed_records >= 0) AND (total_records >= 0))),
     CONSTRAINT ck_processing_jobs_job_status CHECK (((job_status)::text = ANY ((ARRAY['queued'::character varying, 'running'::character varying, 'completed'::character varying, 'partial'::character varying, 'failed'::character varying, 'cancelled'::character varying])::text[]))),
     CONSTRAINT ck_processing_jobs_job_type CHECK (((job_type)::text = ANY ((ARRAY['extraction'::character varying, 'classification'::character varying, 'transfer_detection'::character varying])::text[])))
@@ -451,6 +501,7 @@ CREATE TABLE public.transaction_classifications (
     is_current boolean NOT NULL,
     classified_by uuid,
     classified_at timestamp with time zone DEFAULT now() NOT NULL,
+    case_id uuid NOT NULL,
     CONSTRAINT ck_transaction_classifications_classification_status CHECK (((classification_status)::text = ANY ((ARRAY['ai_classified'::character varying, 'cache_reused'::character varying, 'manual'::character varying, 'ai_needs_review'::character varying, 'fallback'::character varying])::text[]))),
     CONSTRAINT ck_transaction_classifications_confidence_range CHECK (((confidence_score >= (0)::numeric) AND (confidence_score <= (1)::numeric)))
 );
@@ -469,6 +520,7 @@ CREATE TABLE public.transaction_sources (
     match_type character varying(20) NOT NULL,
     original_record jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    case_id uuid NOT NULL,
     CONSTRAINT ck_transaction_sources_match_type CHECK (((match_type)::text = ANY ((ARRAY['original'::character varying, 'overlap_exact'::character varying, 'overlap_strong'::character varying, 'overlap_weak'::character varying])::text[])))
 );
 
@@ -496,6 +548,7 @@ CREATE TABLE public.transactions (
     transaction_fingerprint character varying(128) NOT NULL,
     source_order integer,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    case_id uuid NOT NULL,
     CONSTRAINT ck_transactions_amount_direction CHECK (((((transaction_type)::text = 'debit'::text) AND (debit_amount IS NOT NULL) AND (debit_amount >= (0)::numeric) AND (credit_amount IS NULL)) OR (((transaction_type)::text = 'credit'::text) AND (credit_amount IS NOT NULL) AND (credit_amount >= (0)::numeric) AND (debit_amount IS NULL)))),
     CONSTRAINT ck_transactions_transaction_type CHECK (((transaction_type)::text = ANY ((ARRAY['debit'::character varying, 'credit'::character varying])::text[])))
 );
@@ -515,9 +568,31 @@ CREATE TABLE public.transfer_matches (
     confidence_score numeric(5,4),
     verification_status character varying(30) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    case_id uuid NOT NULL,
     CONSTRAINT ck_transfer_matches_amount_nonneg CHECK ((matching_amount >= (0)::numeric)),
     CONSTRAINT ck_transfer_matches_distinct_legs CHECK ((debit_transaction_id <> credit_transaction_id)),
     CONSTRAINT ck_transfer_matches_verification_status CHECK (((verification_status)::text = ANY ((ARRAY['confirmed'::character varying, 'pending_review'::character varying, 'rejected'::character varying])::text[])))
+);
+
+
+--
+-- Name: upload_batches; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.upload_batches (
+    batch_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    case_id uuid NOT NULL,
+    source_type character varying(20) NOT NULL,
+    folder_name character varying(255),
+    total_files integer NOT NULL,
+    new_files integer NOT NULL,
+    modified_files integer NOT NULL,
+    skipped_files integer NOT NULL,
+    rejected_files integer NOT NULL,
+    uploaded_by uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT ck_upload_batches_source_type CHECK (((source_type)::text = ANY ((ARRAY['files'::character varying, 'folder'::character varying])::text[])))
 );
 
 
@@ -540,6 +615,9 @@ CREATE TABLE public.uploaded_files (
     page_count integer,
     uploaded_by uuid,
     uploaded_at timestamp with time zone DEFAULT now() NOT NULL,
+    case_id uuid NOT NULL,
+    batch_id uuid,
+    relative_path character varying(1024),
     CONSTRAINT ck_uploaded_files_file_size CHECK ((file_size >= 0)),
     CONSTRAINT ck_uploaded_files_processing_status CHECK (((processing_status)::text = ANY ((ARRAY['uploaded'::character varying, 'queued'::character varying, 'extracting'::character varying, 'understanding'::character varying, 'validating'::character varying, 'needs_review'::character varying, 'finalizing'::character varying, 'classifying'::character varying, 'completed'::character varying, 'partial'::character varying, 'failed'::character varying, 'duplicate'::character varying, 'cancelled'::character varying])::text[])))
 );
@@ -586,6 +664,14 @@ CREATE TABLE public.workspaces (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT ck_workspaces_retention_positive CHECK (((retention_days IS NULL) OR (retention_days > 0)))
 );
+
+
+--
+-- Name: alembic_version alembic_version_pkc; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alembic_version
+    ADD CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num);
 
 
 --
@@ -642,6 +728,14 @@ ALTER TABLE ONLY public.bank_statements
 
 ALTER TABLE ONLY public.banks
     ADD CONSTRAINT pk_banks PRIMARY KEY (bank_id);
+
+
+--
+-- Name: cases pk_cases; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cases
+    ADD CONSTRAINT pk_cases PRIMARY KEY (case_id);
 
 
 --
@@ -765,6 +859,14 @@ ALTER TABLE ONLY public.transfer_matches
 
 
 --
+-- Name: upload_batches pk_upload_batches; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.upload_batches
+    ADD CONSTRAINT pk_upload_batches PRIMARY KEY (batch_id);
+
+
+--
 -- Name: uploaded_files pk_uploaded_files; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -797,6 +899,14 @@ ALTER TABLE ONLY public.workspaces
 
 
 --
+-- Name: bank_accounts uq_account_case; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bank_accounts
+    ADD CONSTRAINT uq_account_case UNIQUE (account_id, case_id);
+
+
+--
 -- Name: bank_accounts uq_account_ws; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -821,11 +931,35 @@ ALTER TABLE ONLY public.banks
 
 
 --
--- Name: classification_cache uq_cache_ws_key; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: upload_batches uq_batch_case; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.upload_batches
+    ADD CONSTRAINT uq_batch_case UNIQUE (batch_id, case_id);
+
+
+--
+-- Name: classification_cache uq_cache_case_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.classification_cache
-    ADD CONSTRAINT uq_cache_ws_key UNIQUE (workspace_id, cache_key);
+    ADD CONSTRAINT uq_cache_case_key UNIQUE (case_id, cache_key);
+
+
+--
+-- Name: cases uq_case_ws; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cases
+    ADD CONSTRAINT uq_case_ws UNIQUE (case_id, workspace_id);
+
+
+--
+-- Name: cases uq_cases_case_number; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cases
+    ADD CONSTRAINT uq_cases_case_number UNIQUE (case_number);
 
 
 --
@@ -834,6 +968,14 @@ ALTER TABLE ONLY public.classification_cache
 
 ALTER TABLE ONLY public.categories
     ADD CONSTRAINT uq_category_ws UNIQUE (category_id, workspace_id);
+
+
+--
+-- Name: uploaded_files uq_file_case; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.uploaded_files
+    ADD CONSTRAINT uq_file_case UNIQUE (file_id, case_id);
 
 
 --
@@ -850,6 +992,14 @@ ALTER TABLE ONLY public.uploaded_files
 
 ALTER TABLE ONLY public.account_holders
     ADD CONSTRAINT uq_holder_person_account UNIQUE (person_id, account_id);
+
+
+--
+-- Name: personal_information uq_person_case; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.personal_information
+    ADD CONSTRAINT uq_person_case UNIQUE (person_id, case_id);
 
 
 --
@@ -893,6 +1043,14 @@ ALTER TABLE ONLY public.bank_statements
 
 
 --
+-- Name: bank_statements uq_statement_case; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bank_statements
+    ADD CONSTRAINT uq_statement_case UNIQUE (statement_id, case_id);
+
+
+--
 -- Name: bank_statements uq_statement_file_segment; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -922,6 +1080,14 @@ ALTER TABLE ONLY public.transfer_matches
 
 ALTER TABLE ONLY public.transactions
     ADD CONSTRAINT uq_txn_account_fingerprint UNIQUE (account_id, transaction_fingerprint);
+
+
+--
+-- Name: transactions uq_txn_case; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.transactions
+    ADD CONSTRAINT uq_txn_case UNIQUE (transaction_id, case_id);
 
 
 --
@@ -956,6 +1122,13 @@ CREATE INDEX ix_account_holders_account_id ON public.account_holders USING btree
 
 
 --
+-- Name: ix_account_holders_case_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_account_holders_case_id ON public.account_holders USING btree (case_id);
+
+
+--
 -- Name: ix_account_holders_person_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -970,6 +1143,13 @@ CREATE INDEX ix_account_holders_workspace_id ON public.account_holders USING btr
 
 
 --
+-- Name: ix_ai_call_logs_case_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_ai_call_logs_case_id ON public.ai_call_logs USING btree (case_id);
+
+
+--
 -- Name: ix_ai_call_ws_created; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -981,6 +1161,13 @@ CREATE INDEX ix_ai_call_ws_created ON public.ai_call_logs USING btree (workspace
 --
 
 CREATE INDEX ix_ai_call_ws_prompt ON public.ai_call_logs USING btree (workspace_id, prompt_id);
+
+
+--
+-- Name: ix_audit_logs_case_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_audit_logs_case_id ON public.audit_logs USING btree (case_id);
 
 
 --
@@ -1019,6 +1206,13 @@ CREATE INDEX ix_bank_accounts_bank_id ON public.bank_accounts USING btree (bank_
 
 
 --
+-- Name: ix_bank_accounts_case_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_bank_accounts_case_id ON public.bank_accounts USING btree (case_id);
+
+
+--
 -- Name: ix_bank_accounts_workspace_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1030,6 +1224,13 @@ CREATE INDEX ix_bank_accounts_workspace_id ON public.bank_accounts USING btree (
 --
 
 CREATE INDEX ix_bank_statements_account_id ON public.bank_statements USING btree (account_id);
+
+
+--
+-- Name: ix_bank_statements_case_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_bank_statements_case_id ON public.bank_statements USING btree (case_id);
 
 
 --
@@ -1047,10 +1248,31 @@ CREATE INDEX ix_bank_statements_workspace_id ON public.bank_statements USING btr
 
 
 --
+-- Name: ix_cases_created_by; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_cases_created_by ON public.cases USING btree (created_by);
+
+
+--
+-- Name: ix_cases_workspace_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_cases_workspace_id ON public.cases USING btree (workspace_id);
+
+
+--
 -- Name: ix_categories_workspace_id; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX ix_categories_workspace_id ON public.categories USING btree (workspace_id);
+
+
+--
+-- Name: ix_category_suggestions_case_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_category_suggestions_case_id ON public.category_suggestions USING btree (case_id);
 
 
 --
@@ -1061,6 +1283,13 @@ CREATE INDEX ix_category_suggestions_workspace_id ON public.category_suggestions
 
 
 --
+-- Name: ix_classification_cache_case_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_classification_cache_case_id ON public.classification_cache USING btree (case_id);
+
+
+--
 -- Name: ix_classification_cache_workspace_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1068,10 +1297,24 @@ CREATE INDEX ix_classification_cache_workspace_id ON public.classification_cache
 
 
 --
+-- Name: ix_cls_case_current; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_cls_case_current ON public.transaction_classifications USING btree (case_id, category_id) WHERE is_current;
+
+
+--
 -- Name: ix_cls_ws_current; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX ix_cls_ws_current ON public.transaction_classifications USING btree (workspace_id, category_id) WHERE is_current;
+
+
+--
+-- Name: ix_extraction_staging_case_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_extraction_staging_case_id ON public.extraction_staging USING btree (case_id);
 
 
 --
@@ -1096,6 +1339,13 @@ CREATE INDEX ix_extraction_staging_workspace_id ON public.extraction_staging USI
 
 
 --
+-- Name: ix_file_case_path; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_file_case_path ON public.uploaded_files USING btree (case_id, relative_path);
+
+
+--
 -- Name: ix_file_ws_hash; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1103,10 +1353,24 @@ CREATE INDEX ix_file_ws_hash ON public.uploaded_files USING btree (workspace_id,
 
 
 --
+-- Name: ix_job_case_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_job_case_status ON public.processing_jobs USING btree (case_id, job_status);
+
+
+--
 -- Name: ix_job_ws_status; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX ix_job_ws_status ON public.processing_jobs USING btree (workspace_id, job_status);
+
+
+--
+-- Name: ix_manual_review_queue_case_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_manual_review_queue_case_id ON public.manual_review_queue USING btree (case_id);
 
 
 --
@@ -1145,10 +1409,17 @@ CREATE INDEX ix_model_benchmarks_workspace_id ON public.model_benchmarks USING b
 
 
 --
--- Name: ix_person_ws_name; Type: INDEX; Schema: public; Owner: -
+-- Name: ix_person_case_name; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX ix_person_ws_name ON public.personal_information USING btree (workspace_id, normalized_name);
+CREATE INDEX ix_person_case_name ON public.personal_information USING btree (case_id, normalized_name);
+
+
+--
+-- Name: ix_personal_information_case_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_personal_information_case_id ON public.personal_information USING btree (case_id);
 
 
 --
@@ -1156,6 +1427,13 @@ CREATE INDEX ix_person_ws_name ON public.personal_information USING btree (works
 --
 
 CREATE INDEX ix_personal_information_workspace_id ON public.personal_information USING btree (workspace_id);
+
+
+--
+-- Name: ix_processing_jobs_case_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_processing_jobs_case_id ON public.processing_jobs USING btree (case_id);
 
 
 --
@@ -1201,6 +1479,13 @@ CREATE INDEX ix_prompt_versions_workspace_id ON public.prompt_versions USING btr
 
 
 --
+-- Name: ix_review_case_status_type; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_review_case_status_type ON public.manual_review_queue USING btree (case_id, status, review_type);
+
+
+--
 -- Name: ix_review_ws_status_type; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1212,6 +1497,13 @@ CREATE INDEX ix_review_ws_status_type ON public.manual_review_queue USING btree 
 --
 
 CREATE INDEX ix_subcategories_category_id ON public.subcategories USING btree (category_id);
+
+
+--
+-- Name: ix_transaction_classifications_case_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_transaction_classifications_case_id ON public.transaction_classifications USING btree (case_id);
 
 
 --
@@ -1243,6 +1535,13 @@ CREATE INDEX ix_transaction_classifications_workspace_id ON public.transaction_c
 
 
 --
+-- Name: ix_transaction_sources_case_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_transaction_sources_case_id ON public.transaction_sources USING btree (case_id);
+
+
+--
 -- Name: ix_transaction_sources_statement_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1264,6 +1563,13 @@ CREATE INDEX ix_transactions_account_id ON public.transactions USING btree (acco
 
 
 --
+-- Name: ix_transactions_case_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_transactions_case_id ON public.transactions USING btree (case_id);
+
+
+--
 -- Name: ix_transactions_statement_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1282,6 +1588,13 @@ CREATE INDEX ix_transactions_transaction_fingerprint ON public.transactions USIN
 --
 
 CREATE INDEX ix_transactions_workspace_id ON public.transactions USING btree (workspace_id);
+
+
+--
+-- Name: ix_transfer_matches_case_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_transfer_matches_case_id ON public.transfer_matches USING btree (case_id);
 
 
 --
@@ -1313,10 +1626,52 @@ CREATE INDEX ix_txn_account_date ON public.transactions USING btree (account_id,
 
 
 --
+-- Name: ix_txn_case_date; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_txn_case_date ON public.transactions USING btree (case_id, transaction_date);
+
+
+--
 -- Name: ix_txn_ws_date; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX ix_txn_ws_date ON public.transactions USING btree (workspace_id, transaction_date);
+
+
+--
+-- Name: ix_upload_batches_case_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_upload_batches_case_id ON public.upload_batches USING btree (case_id);
+
+
+--
+-- Name: ix_upload_batches_uploaded_by; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_upload_batches_uploaded_by ON public.upload_batches USING btree (uploaded_by);
+
+
+--
+-- Name: ix_upload_batches_workspace_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_upload_batches_workspace_id ON public.upload_batches USING btree (workspace_id);
+
+
+--
+-- Name: ix_uploaded_files_batch_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_uploaded_files_batch_id ON public.uploaded_files USING btree (batch_id);
+
+
+--
+-- Name: ix_uploaded_files_case_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_uploaded_files_case_id ON public.uploaded_files USING btree (case_id);
 
 
 --
@@ -1355,10 +1710,17 @@ CREATE INDEX ix_workspaces_created_by ON public.workspaces USING btree (created_
 
 
 --
--- Name: uq_account_fingerprint; Type: INDEX; Schema: public; Owner: -
+-- Name: uq_account_case_fingerprint; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX uq_account_fingerprint ON public.bank_accounts USING btree (workspace_id, account_fingerprint) WHERE (account_fingerprint IS NOT NULL);
+CREATE UNIQUE INDEX uq_account_case_fingerprint ON public.bank_accounts USING btree (case_id, account_fingerprint) WHERE (account_fingerprint IS NOT NULL);
+
+
+--
+-- Name: uq_case_ws_name; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_case_ws_name ON public.cases USING btree (workspace_id, lower((name)::text));
 
 
 --
@@ -1376,10 +1738,17 @@ CREATE UNIQUE INDEX uq_cls_current ON public.transaction_classifications USING b
 
 
 --
--- Name: uq_person_pan_fingerprint; Type: INDEX; Schema: public; Owner: -
+-- Name: uq_file_case_hash_active; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX uq_person_pan_fingerprint ON public.personal_information USING btree (workspace_id, pan_fingerprint) WHERE (pan_fingerprint IS NOT NULL);
+CREATE UNIQUE INDEX uq_file_case_hash_active ON public.uploaded_files USING btree (case_id, file_hash) WHERE ((processing_status)::text <> ALL ((ARRAY['duplicate'::character varying, 'failed'::character varying, 'cancelled'::character varying])::text[]));
+
+
+--
+-- Name: uq_person_case_pan_fingerprint; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_person_case_pan_fingerprint ON public.personal_information USING btree (case_id, pan_fingerprint) WHERE (pan_fingerprint IS NOT NULL);
 
 
 --
@@ -1407,7 +1776,7 @@ CREATE UNIQUE INDEX uq_subcategory_name ON public.subcategories USING btree (cat
 -- Name: uq_suggestion_pending; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX uq_suggestion_pending ON public.category_suggestions USING btree (workspace_id, lower((suggested_category)::text), lower((COALESCE(suggested_subcategory, ''::character varying))::text)) WHERE ((status)::text = 'pending'::text);
+CREATE UNIQUE INDEX uq_suggestion_pending ON public.category_suggestions USING btree (case_id, lower((suggested_category)::text), lower((COALESCE(suggested_subcategory, ''::character varying))::text)) WHERE ((status)::text = 'pending'::text);
 
 
 --
@@ -1422,6 +1791,14 @@ CREATE UNIQUE INDEX uq_transfer_credit_active ON public.transfer_matches USING b
 --
 
 CREATE UNIQUE INDEX uq_transfer_debit_active ON public.transfer_matches USING btree (debit_transaction_id) WHERE ((verification_status)::text <> 'rejected'::text);
+
+
+--
+-- Name: bank_accounts fk_account_case_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bank_accounts
+    ADD CONSTRAINT fk_account_case_ws FOREIGN KEY (case_id, workspace_id) REFERENCES public.cases(case_id, workspace_id) ON DELETE CASCADE;
 
 
 --
@@ -1454,6 +1831,14 @@ ALTER TABLE ONLY public.ai_model_settings
 
 ALTER TABLE ONLY public.ai_model_settings
     ADD CONSTRAINT fk_ai_model_settings_workspace_id_workspaces FOREIGN KEY (workspace_id) REFERENCES public.workspaces(workspace_id) ON DELETE CASCADE;
+
+
+--
+-- Name: audit_logs fk_audit_logs_case_id_cases; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.audit_logs
+    ADD CONSTRAINT fk_audit_logs_case_id_cases FOREIGN KEY (case_id) REFERENCES public.cases(case_id) ON DELETE SET NULL;
 
 
 --
@@ -1494,6 +1879,38 @@ ALTER TABLE ONLY public.bank_accounts
 
 ALTER TABLE ONLY public.bank_statements
     ADD CONSTRAINT fk_bank_statements_workspace_id_workspaces FOREIGN KEY (workspace_id) REFERENCES public.workspaces(workspace_id) ON DELETE CASCADE;
+
+
+--
+-- Name: upload_batches fk_batch_case_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.upload_batches
+    ADD CONSTRAINT fk_batch_case_ws FOREIGN KEY (case_id, workspace_id) REFERENCES public.cases(case_id, workspace_id) ON DELETE CASCADE;
+
+
+--
+-- Name: classification_cache fk_cache_case_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.classification_cache
+    ADD CONSTRAINT fk_cache_case_ws FOREIGN KEY (case_id, workspace_id) REFERENCES public.cases(case_id, workspace_id) ON DELETE CASCADE;
+
+
+--
+-- Name: cases fk_cases_created_by_users; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cases
+    ADD CONSTRAINT fk_cases_created_by_users FOREIGN KEY (created_by) REFERENCES public.users(user_id) ON DELETE SET NULL;
+
+
+--
+-- Name: cases fk_cases_workspace_id_workspaces; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cases
+    ADD CONSTRAINT fk_cases_workspace_id_workspaces FOREIGN KEY (workspace_id) REFERENCES public.workspaces(workspace_id) ON DELETE CASCADE;
 
 
 --
@@ -1561,6 +1978,14 @@ ALTER TABLE ONLY public.classification_cache
 
 
 --
+-- Name: transaction_classifications fk_cls_case_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.transaction_classifications
+    ADD CONSTRAINT fk_cls_case_ws FOREIGN KEY (case_id, workspace_id) REFERENCES public.cases(case_id, workspace_id) ON DELETE CASCADE;
+
+
+--
 -- Name: transaction_classifications fk_cls_category_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1574,6 +1999,14 @@ ALTER TABLE ONLY public.transaction_classifications
 
 ALTER TABLE ONLY public.transaction_classifications
     ADD CONSTRAINT fk_cls_subcategory_category FOREIGN KEY (subcategory_id, category_id) REFERENCES public.subcategories(subcategory_id, category_id);
+
+
+--
+-- Name: transaction_classifications fk_cls_txn_case; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.transaction_classifications
+    ADD CONSTRAINT fk_cls_txn_case FOREIGN KEY (transaction_id, case_id) REFERENCES public.transactions(transaction_id, case_id) ON DELETE CASCADE;
 
 
 --
@@ -1609,6 +2042,30 @@ ALTER TABLE ONLY public.extraction_staging
 
 
 --
+-- Name: uploaded_files fk_file_batch_case; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.uploaded_files
+    ADD CONSTRAINT fk_file_batch_case FOREIGN KEY (batch_id, case_id) REFERENCES public.upload_batches(batch_id, case_id);
+
+
+--
+-- Name: uploaded_files fk_file_case_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.uploaded_files
+    ADD CONSTRAINT fk_file_case_ws FOREIGN KEY (case_id, workspace_id) REFERENCES public.cases(case_id, workspace_id) ON DELETE CASCADE;
+
+
+--
+-- Name: account_holders fk_holder_account_case; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.account_holders
+    ADD CONSTRAINT fk_holder_account_case FOREIGN KEY (account_id, case_id) REFERENCES public.bank_accounts(account_id, case_id) ON DELETE CASCADE;
+
+
+--
 -- Name: account_holders fk_holder_account_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1617,11 +2074,43 @@ ALTER TABLE ONLY public.account_holders
 
 
 --
+-- Name: account_holders fk_holder_case_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.account_holders
+    ADD CONSTRAINT fk_holder_case_ws FOREIGN KEY (case_id, workspace_id) REFERENCES public.cases(case_id, workspace_id) ON DELETE CASCADE;
+
+
+--
+-- Name: account_holders fk_holder_person_case; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.account_holders
+    ADD CONSTRAINT fk_holder_person_case FOREIGN KEY (person_id, case_id) REFERENCES public.personal_information(person_id, case_id) ON DELETE CASCADE;
+
+
+--
 -- Name: account_holders fk_holder_person_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.account_holders
     ADD CONSTRAINT fk_holder_person_ws FOREIGN KEY (person_id, workspace_id) REFERENCES public.personal_information(person_id, workspace_id) ON DELETE CASCADE;
+
+
+--
+-- Name: processing_jobs fk_job_case_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.processing_jobs
+    ADD CONSTRAINT fk_job_case_ws FOREIGN KEY (case_id, workspace_id) REFERENCES public.cases(case_id, workspace_id) ON DELETE CASCADE;
+
+
+--
+-- Name: processing_jobs fk_job_file_case; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.processing_jobs
+    ADD CONSTRAINT fk_job_file_case FOREIGN KEY (file_id, case_id) REFERENCES public.uploaded_files(file_id, case_id) ON DELETE CASCADE;
 
 
 --
@@ -1662,6 +2151,14 @@ ALTER TABLE ONLY public.manual_review_queue
 
 ALTER TABLE ONLY public.model_benchmarks
     ADD CONSTRAINT fk_model_benchmarks_workspace_id_workspaces FOREIGN KEY (workspace_id) REFERENCES public.workspaces(workspace_id) ON DELETE CASCADE;
+
+
+--
+-- Name: personal_information fk_person_case_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.personal_information
+    ADD CONSTRAINT fk_person_case_ws FOREIGN KEY (case_id, workspace_id) REFERENCES public.cases(case_id, workspace_id) ON DELETE CASCADE;
 
 
 --
@@ -1729,11 +2226,83 @@ ALTER TABLE ONLY public.prompt_versions
 
 
 --
+-- Name: manual_review_queue fk_review_case_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.manual_review_queue
+    ADD CONSTRAINT fk_review_case_ws FOREIGN KEY (case_id, workspace_id) REFERENCES public.cases(case_id, workspace_id) ON DELETE CASCADE;
+
+
+--
+-- Name: manual_review_queue fk_review_file_case; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.manual_review_queue
+    ADD CONSTRAINT fk_review_file_case FOREIGN KEY (file_id, case_id) REFERENCES public.uploaded_files(file_id, case_id) ON DELETE CASCADE;
+
+
+--
+-- Name: transaction_sources fk_source_statement_case; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.transaction_sources
+    ADD CONSTRAINT fk_source_statement_case FOREIGN KEY (statement_id, case_id) REFERENCES public.bank_statements(statement_id, case_id) ON DELETE CASCADE;
+
+
+--
+-- Name: transaction_sources fk_source_txn_case; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.transaction_sources
+    ADD CONSTRAINT fk_source_txn_case FOREIGN KEY (transaction_id, case_id) REFERENCES public.transactions(transaction_id, case_id) ON DELETE CASCADE;
+
+
+--
+-- Name: extraction_staging fk_staging_case_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.extraction_staging
+    ADD CONSTRAINT fk_staging_case_ws FOREIGN KEY (case_id, workspace_id) REFERENCES public.cases(case_id, workspace_id) ON DELETE CASCADE;
+
+
+--
+-- Name: extraction_staging fk_staging_file_case; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.extraction_staging
+    ADD CONSTRAINT fk_staging_file_case FOREIGN KEY (file_id, case_id) REFERENCES public.uploaded_files(file_id, case_id) ON DELETE CASCADE;
+
+
+--
+-- Name: bank_statements fk_statement_account_case; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bank_statements
+    ADD CONSTRAINT fk_statement_account_case FOREIGN KEY (account_id, case_id) REFERENCES public.bank_accounts(account_id, case_id);
+
+
+--
 -- Name: bank_statements fk_statement_account_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.bank_statements
     ADD CONSTRAINT fk_statement_account_ws FOREIGN KEY (account_id, workspace_id) REFERENCES public.bank_accounts(account_id, workspace_id);
+
+
+--
+-- Name: bank_statements fk_statement_case_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bank_statements
+    ADD CONSTRAINT fk_statement_case_ws FOREIGN KEY (case_id, workspace_id) REFERENCES public.cases(case_id, workspace_id) ON DELETE CASCADE;
+
+
+--
+-- Name: bank_statements fk_statement_file_case; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bank_statements
+    ADD CONSTRAINT fk_statement_file_case FOREIGN KEY (file_id, case_id) REFERENCES public.uploaded_files(file_id, case_id);
 
 
 --
@@ -1753,6 +2322,14 @@ ALTER TABLE ONLY public.subcategories
 
 
 --
+-- Name: category_suggestions fk_suggestion_case_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.category_suggestions
+    ADD CONSTRAINT fk_suggestion_case_ws FOREIGN KEY (case_id, workspace_id) REFERENCES public.cases(case_id, workspace_id) ON DELETE CASCADE;
+
+
+--
 -- Name: transaction_classifications fk_transaction_classifications_classified_by_users; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1766,6 +2343,14 @@ ALTER TABLE ONLY public.transaction_classifications
 
 ALTER TABLE ONLY public.transaction_classifications
     ADD CONSTRAINT fk_transaction_classifications_workspace_id_workspaces FOREIGN KEY (workspace_id) REFERENCES public.workspaces(workspace_id) ON DELETE CASCADE;
+
+
+--
+-- Name: transaction_sources fk_transaction_sources_case_id_cases; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.transaction_sources
+    ADD CONSTRAINT fk_transaction_sources_case_id_cases FOREIGN KEY (case_id) REFERENCES public.cases(case_id) ON DELETE CASCADE;
 
 
 --
@@ -1793,11 +2378,35 @@ ALTER TABLE ONLY public.transactions
 
 
 --
+-- Name: transfer_matches fk_transfer_case_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.transfer_matches
+    ADD CONSTRAINT fk_transfer_case_ws FOREIGN KEY (case_id, workspace_id) REFERENCES public.cases(case_id, workspace_id) ON DELETE CASCADE;
+
+
+--
+-- Name: transfer_matches fk_transfer_credit_case; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.transfer_matches
+    ADD CONSTRAINT fk_transfer_credit_case FOREIGN KEY (credit_transaction_id, case_id) REFERENCES public.transactions(transaction_id, case_id) ON DELETE CASCADE;
+
+
+--
 -- Name: transfer_matches fk_transfer_credit_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.transfer_matches
     ADD CONSTRAINT fk_transfer_credit_ws FOREIGN KEY (credit_transaction_id, workspace_id) REFERENCES public.transactions(transaction_id, workspace_id) ON DELETE CASCADE;
+
+
+--
+-- Name: transfer_matches fk_transfer_debit_case; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.transfer_matches
+    ADD CONSTRAINT fk_transfer_debit_case FOREIGN KEY (debit_transaction_id, case_id) REFERENCES public.transactions(transaction_id, case_id) ON DELETE CASCADE;
 
 
 --
@@ -1817,6 +2426,14 @@ ALTER TABLE ONLY public.transfer_matches
 
 
 --
+-- Name: transactions fk_txn_account_case; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.transactions
+    ADD CONSTRAINT fk_txn_account_case FOREIGN KEY (account_id, case_id) REFERENCES public.bank_accounts(account_id, case_id);
+
+
+--
 -- Name: transactions fk_txn_account_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1825,11 +2442,35 @@ ALTER TABLE ONLY public.transactions
 
 
 --
+-- Name: transactions fk_txn_case_ws; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.transactions
+    ADD CONSTRAINT fk_txn_case_ws FOREIGN KEY (case_id, workspace_id) REFERENCES public.cases(case_id, workspace_id) ON DELETE CASCADE;
+
+
+--
 -- Name: transactions fk_txn_statement_account; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.transactions
     ADD CONSTRAINT fk_txn_statement_account FOREIGN KEY (statement_id, account_id) REFERENCES public.bank_statements(statement_id, account_id);
+
+
+--
+-- Name: upload_batches fk_upload_batches_uploaded_by_users; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.upload_batches
+    ADD CONSTRAINT fk_upload_batches_uploaded_by_users FOREIGN KEY (uploaded_by) REFERENCES public.users(user_id) ON DELETE SET NULL;
+
+
+--
+-- Name: upload_batches fk_upload_batches_workspace_id_workspaces; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.upload_batches
+    ADD CONSTRAINT fk_upload_batches_workspace_id_workspaces FOREIGN KEY (workspace_id) REFERENCES public.workspaces(workspace_id) ON DELETE CASCADE;
 
 
 --
@@ -1884,5 +2525,5 @@ ALTER TABLE ONLY public.workspaces
 -- PostgreSQL database dump complete
 --
 
-\unrestrict avDpf0LD1aDITQNAXrscVsH6SgLf9RsSrSwvIdHv73oP3zQ5ShyPYsr21YgwtRk
+\unrestrict H2nYczARd5m8Yj5z9wvvZU6xVgXo4ZiaCronZ7lsJwVWHpGMemHRYgpzkK9CrYk
 

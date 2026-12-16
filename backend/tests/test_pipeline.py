@@ -71,7 +71,8 @@ def test_03_overlapping_statement_same_account(w, db):
     feb = db.scalar(select(BankStatement).where(BankStatement.workspace_id == ws, BankStatement.segment_label.ilike("%Statement%")))
     assert feb.account_id == STATE["sbi_account"]
     multi_source = db.scalar(select(func.count()).select_from(
-        select(TransactionSource.transaction_id).group_by(TransactionSource.transaction_id)
+        select(TransactionSource.transaction_id).where(TransactionSource.case_id == feb.case_id)
+        .group_by(TransactionSource.transaction_id)
         .having(func.count() > 1).subquery()))
     assert multi_source == truth["overlapping_with_jan"]
     # statement-wise dashboard uses transaction_sources → Feb shows all its rows
@@ -262,7 +263,7 @@ def test_15_cross_workspace_isolation(w, client):
     assert other.get(f"/persons/{STATE['ravi']}").status_code == 404
     assert other.get("/transactions").json()["total"] == 0
     # forging the header with another workspace id
-    forged = client.get("/api/transactions", headers={"Authorization": f"Bearer {other.token}", "X-Workspace-ID": str(w.ws)})
+    forged = client.get("/api/transactions", headers={"Authorization": f"Bearer {other.token}", "X-Workspace-ID": str(w.ws), "X-Case-ID": str(w.case)})
     assert forged.status_code == 404
     assert client.get("/api/transactions").status_code in (401, 422)
 
@@ -272,7 +273,7 @@ def test_16_rbac_viewer_cannot_export_or_upload(w, client):
                                                      "role": "viewer"})
     assert r.status_code == 201, r.text
     tok = client.post("/api/auth/login", json={"email": "viewer@example.com", "password": "viewer-password-1"}).json()["access_token"]
-    h = {"Authorization": f"Bearer {tok}", "X-Workspace-ID": str(w.ws)}
+    h = {"Authorization": f"Bearer {tok}", "X-Workspace-ID": str(w.ws), "X-Case-ID": str(w.case)}
     assert client.get("/api/transactions", headers=h).status_code == 200
     assert client.get("/api/reports/export?report_type=transactions&format=csv", headers=h).status_code == 403
     assert client.post("/api/files/upload", headers=h, files=[("files", ("a.csv", b"x"))]).status_code == 403
@@ -337,8 +338,8 @@ def test_20_interrupted_jobs_are_requeued_then_failed_after_max_attempts(client,
     from app.models import ProcessingJob
     from app.services.pipeline import MAX_JOB_ATTEMPTS, recover_stale_jobs
     api = new_api(client, "restart")
-    fresh = ProcessingJob(workspace_id=api.ws, job_type="classification", job_status="running", attempts=1)
-    worn = ProcessingJob(workspace_id=api.ws, job_type="classification", job_status="running", attempts=MAX_JOB_ATTEMPTS)
+    fresh = ProcessingJob(workspace_id=api.ws, case_id=api.case, job_type="classification", job_status="running", attempts=1)
+    worn = ProcessingJob(workspace_id=api.ws, case_id=api.case, job_type="classification", job_status="running", attempts=MAX_JOB_ATTEMPTS)
     db.add_all([fresh, worn])
     db.flush()
     from app.services.pipeline import now

@@ -5,7 +5,7 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.api.common import scope_params
-from app.core.deps import WorkspaceContext, require
+from app.core.deps import WorkspaceContext, require_case
 from app.db.session import get_db
 from app.services import audit, reports
 from app.services.analytics import Scope
@@ -19,7 +19,7 @@ TITLES = {"transactions": "Transaction report", "monthly_summary": "Monthly summ
             response_class=Response)
 def export(report_type: str = Query(..., pattern="^(" + "|".join(reports.REPORT_TYPES) + ")$"),
            format: str = Query("xlsx", pattern="^(csv|json|xlsx|pdf)$"), s: Scope = Depends(scope_params),
-           ctx: WorkspaceContext = Depends(require("export")), db: Session = Depends(get_db)):
+           ctx: WorkspaceContext = Depends(require_case("export")), db: Session = Depends(get_db)):
     tables = reports.build_tables(db, ctx.workspace_id, report_type, s)
     scope_desc = {k: str(v) for k, v in s.as_dict().items()}
     data = reports.render(tables, format, TITLES[report_type], scope_desc)

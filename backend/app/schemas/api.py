@@ -98,7 +98,10 @@ class MemberUpdate(BaseModel):
 
 class FileOut(ORM):
     file_id: uuid.UUID
+    case_id: uuid.UUID
+    batch_id: uuid.UUID | None = None
     file_name: str
+    relative_path: str | None = None
     file_type: str
     file_size: int
     file_hash: str
@@ -116,6 +119,65 @@ class UploadResult(BaseModel):
     file: FileOut | None = None
     job_id: uuid.UUID | None = None
     error: str | None = None
+    relative_path: str | None = None
+    # new | modified (same path, different content) | skipped (identical file already in this case) | duplicate | rejected
+    outcome: str | None = None
+
+
+class BatchOut(ORM):
+    batch_id: uuid.UUID
+    case_id: uuid.UUID
+    source_type: str
+    folder_name: str | None
+    total_files: int
+    new_files: int
+    modified_files: int
+    skipped_files: int
+    rejected_files: int
+    created_at: datetime
+
+
+class FolderUploadOut(BaseModel):
+    batch: BatchOut
+    results: list[UploadResult]
+
+
+# ------------------------------------------------------------------ cases
+
+class CaseCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str | None = Field(None, max_length=4000)
+
+
+class CaseUpdate(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=200)
+    description: str | None = Field(None, max_length=4000)
+    status: Literal["open", "closed"] | None = None
+
+
+class CaseCounts(BaseModel):
+    persons: int = 0
+    accounts: int = 0
+    files: int = 0
+    statements: int = 0
+    transactions: int = 0
+    open_reviews: int = 0
+    active_jobs: int = 0
+    last_upload_at: datetime | None = None
+    period_start: date | None = None
+    period_end: date | None = None
+
+
+class CaseOut(ORM):
+    case_id: uuid.UUID
+    case_number: str
+    name: str
+    description: str | None
+    status: str
+    created_by: uuid.UUID | None
+    created_at: datetime
+    updated_at: datetime
+    counts: CaseCounts = CaseCounts()
 
 
 class JobOut(ORM):
@@ -459,6 +521,7 @@ class BenchmarkOut(ORM):
 
 class AuditOut(ORM):
     audit_id: uuid.UUID
+    case_id: uuid.UUID | None = None
     user_id: uuid.UUID | None
     action: str
     entity_type: str | None

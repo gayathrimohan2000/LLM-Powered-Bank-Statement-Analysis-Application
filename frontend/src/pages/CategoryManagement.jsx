@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSelector } from "react-redux";
 import { alpha } from "@mui/material/styles";
 import { tintFor } from "../components/bits";
 import PageIcon from "@mui/icons-material/TuneRounded";
@@ -58,7 +59,9 @@ function CategoryForm({ initial, onClose, onSaved }) {
 }
 
 function Suggestions({ categories, onChanged }) {
-  const { data, reload } = useApi("/categories/suggestions");
+  // suggestions come from one case's transactions: shown for the open case only (categories themselves are workspace-wide)
+  const { caseId, info } = useSelector((st) => st.case);
+  const { data, reload } = useApi(caseId ? "/categories/suggestions" : null, null, { enabled: !!caseId });
   const [err, setErr] = useState(null);
   const [choice, setChoice] = useState({});
   const decide = async (s, action) => {
@@ -76,7 +79,7 @@ function Suggestions({ categories, onChanged }) {
   const set = (id, k, v) => setChoice({ ...choice, [id]: { ...(choice[id] || {}), [k]: v } });
   return (
     <Paper sx={{ p: 2, mb: 2 }}>
-      <Typography variant="subtitle1" fontWeight={600} gutterBottom>AI category suggestions</Typography>
+      <Typography variant="subtitle1" fontWeight={600} gutterBottom>AI category suggestions · {info?.case_number} {info?.name}</Typography>
       <ErrorAlert error={err} />
       <Table size="small">
         <TableHead><TableRow><TableCell>Suggestion</TableCell><TableCell>Reason</TableCell><TableCell align="right">Seen</TableCell>

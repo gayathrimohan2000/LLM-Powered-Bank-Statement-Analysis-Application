@@ -8,7 +8,7 @@ Status as of 2026-12-16. ✅ means implemented and covered by an automated test 
 - ✅ Environment evaluation, assumptions, gaps, architecture, workflow, ER diagram and folder structure ([01-system-design.md](01-system-design.md))
 
 ### Phase 2: database
-- ✅ 26 tables: the 13 required plus users/workspaces/members, banks, subcategories, suggestions, cache, staging, jobs, review queue, audit, benchmarks, prompt versions, prompt test runs and AI call logs ([db/schema.sql](../db/schema.sql))
+- ✅ 28 tables: the 13 required plus users/workspaces/members, banks, subcategories, suggestions, cache, staging, jobs, review queue, audit, benchmarks, prompt versions, prompt test runs, AI call logs, cases and upload batches ([db/schema.sql](../db/schema.sql))
 - ✅ No table per person, bank, account or file. Composite foreign keys enforce workspace isolation and statement/account consistency at the database level
 - ✅ Alembic migration: upgrade, downgrade and upgrade round trip verified; `alembic check` reports no drift
 - ✅ Encrypted PAN, account numbers and stored files (Fernet); keyed fingerprints for matching
@@ -77,7 +77,17 @@ Status as of 2026-12-16. ✅ means implemented and covered by an automated test 
 - ✅ Legacy text prompts kept as a frozen baseline engine for A/B comparison ([06-prompt-comparison-report.md](06-prompt-comparison-report.md))
 - ✅ Live-model tests (`tests/test_llm_live.py`, opt-in)
 
-## 2. Automated test checklist (`pytest tests` → 62 passed)
+### Phase 11: case management and folder upload ([07-case-management.md](07-case-management.md))
+- ✅ `cases` table (unique case number from a sequence, unique name per workspace, open/closed) and `upload_batches`
+- ✅ `case_id` on every case-data table, with composite foreign keys to the case and between parent and child rows of the same case; identity keys (PAN, account, file hash, cache key, pending suggestion) unique per case
+- ✅ Every case API requires and validates `X-Case-ID`; a request's session is scoped to the case automatically (reads filtered, foreign writes refused); workers bind the job's case
+- ✅ Matching, duplicate detection, transfers, relationships, chat and LLM categorisation use only the case's data; the classification cache is per case; `ai_call_logs` and `audit_logs` record the case
+- ✅ Folder upload with subfolders; re-upload skips identical (case, hash) files and processes new or modified ones; hidden and system files rejected; closed cases refuse uploads
+- ✅ UI: Cases start page (create, open, rename, close/reopen, delete with typed confirmation); case switcher; case pages available only with an open case; case dashboard with people, statements and report download; folder upload with an outcome summary
+- ✅ Migration `03a1c5e9d2f4` keeps existing data in one "Existing data" case per workspace. It was verified on a copy of the live database (identical counts and statuses), and the round trip is tested
+- ✅ Tests: `test_cases.py` (13) and `test_migration_cases.py` (1)
+
+## 2. Automated test checklist (`pytest tests` → 98 passed, 27 live-model tests skipped)
 
 | Area | Tests |
 |---|---|
@@ -100,6 +110,9 @@ Status as of 2026-12-16. ✅ means implemented and covered by an automated test 
 | Chat figures come from the database | `test_13` |
 | Insights | `test_14` |
 | Workspace isolation | `test_15` |
+| Case isolation: identical statements in two cases, cross-case 404s, case deletion, in-case duplicates, database-level link rejection | `test_cases.py` |
+| Folder upload: subfolders, skipped / modified / new on re-upload, another case processed independently | `test_cases.py` |
+| Case migration keeps existing data | `test_migration_cases.py` |
 | RBAC (viewer cannot upload or export) | `test_16` |
 | Invalid LLM output → failed file → retry recovers, idempotently | `test_17` |
 | Safe deletion keeps transactions proven elsewhere | `test_18` |
@@ -113,6 +126,8 @@ The pipeline tests use the deterministic, test-only `FakeLLM`. They prove the sy
 ## 3. Manual UI acceptance checklist
 
 - [ ] Register, log in and switch the light/dark theme
+- [ ] Cases: create two cases; upload the same statement into both; each dashboard shows only its own data; rename, close (upload refused), reopen and delete one (typed case number); the other is unchanged
+- [ ] Upload a folder with subfolders; upload it again (all unchanged files skipped); change one file and add one, then upload again (one modified, one new)
 - [ ] Upload all samples at once; watch per-file progress; the duplicate is flagged
 - [ ] Overview: KPIs per currency; every chart toggles to its table; clicking a category bar opens filtered transactions
 - [ ] Person / bank / account / statement views change all figures

@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.case_scope import set_case_scope
 from app.core.crypto import mask
 from app.models import BankStatement, ExtractionStaging, ManualReviewItem, PersonalInformation, ProcessingJob, UploadedFile
 from app.services import storage
@@ -45,7 +46,7 @@ def _upsert_staging(db: Session, file: UploadedFile, res: SegmentResult) -> Extr
     st = db.scalar(select(ExtractionStaging).where(ExtractionStaging.file_id == file.file_id,
                                                    ExtractionStaging.segment_index == res.index))
     if st is None:
-        st = ExtractionStaging(workspace_id=file.workspace_id, file_id=file.file_id, segment_index=res.index, extraction_mode=res.mode)
+        st = ExtractionStaging(workspace_id=file.workspace_id, case_id=file.case_id, file_id=file.file_id, segment_index=res.index, extraction_mode=res.mode)
         db.add(st)
     status = {"extracted": "extracted", "needs_review": "needs_review", "failed": "failed", "not_transactions": "rejected"}[res.status]
     st.segment_label, st.extraction_mode, st.status = res.label[:255], res.mode, status
@@ -61,6 +62,8 @@ def _upsert_staging(db: Session, file: UploadedFile, res: SegmentResult) -> Extr
 def run_extraction(db: Session, job_id) -> list:
     """Returns the statement ids finalised in this run."""
     job = db.get(ProcessingJob, job_id)
+    # Everything below — entity resolution, duplicate detection, LLM requests — sees only this job's case.
+    set_case_scope(db, job.case_id)
     file = db.get(UploadedFile, job.file_id)
     if job.job_status in ("completed", "cancelled"):
         return []
@@ -188,6 +191,7 @@ def run_classification(db: Session, job_id) -> None:
     job = db.get(ProcessingJob, job_id)
     if job.job_status in ("completed", "cancelled"):
         return
+    set_case_scope(db, job.case_id)
     file = db.get(UploadedFile, job.file_id) if job.file_id else None
     job.job_status, job.started_at, job.attempts = "running", now(), job.attempts + 1
     if file and file.processing_status not in ("duplicate",):

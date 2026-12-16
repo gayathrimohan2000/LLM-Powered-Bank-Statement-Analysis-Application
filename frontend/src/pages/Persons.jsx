@@ -140,7 +140,7 @@ export default function Persons() {
                   <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
                     <Tooltip title="Details & edit"><IconButton size="small" onClick={() => setEditing(p)}><EditIcon fontSize="small" /></IconButton></Tooltip>
                     <Tooltip title="Dashboard for this person"><IconButton size="small"
-                      onClick={() => { dispatch(setScope({ view: "person", person_id: p.person_id, bank_id: "", account_id: "", statement_id: "" })); navigate("/"); }}>
+                      onClick={() => { dispatch(setScope({ view: "person", person_id: p.person_id, bank_id: "", account_id: "", statement_id: "" })); navigate("/dashboard"); }}>
                       <DashIcon fontSize="small" /></IconButton></Tooltip>
                   </TableCell>
                 </TableRow>

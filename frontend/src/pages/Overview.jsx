@@ -1,3 +1,4 @@
+import { useState } from "react";
 import Chart from "react-apexcharts";
 import { Box, Button, Chip, Divider, Grid2 as Grid, LinearProgress, Paper, Stack, Table, TableBody, TableCell, TableHead, TableRow, Tooltip,
   Typography } from "@mui/material";
@@ -16,13 +17,16 @@ import InfoIcon from "@mui/icons-material/InfoOutlined";
 import DashboardIcon from "@mui/icons-material/SpaceDashboardRounded";
 import UploadIcon from "@mui/icons-material/CloudUploadRounded";
 import ArrowIcon from "@mui/icons-material/ArrowForwardRounded";
+import DownloadIcon from "@mui/icons-material/DownloadRounded";
+import CasesIcon from "@mui/icons-material/WorkRounded";
+import { download, errorText } from "../api/client";
 import { useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 import ChartCard, { CardFrame } from "../components/ChartCard";
 import { CategoryTag } from "../components/bits";
 import ScopeBar, { BankAvatar } from "../components/ScopeBar";
 import AccountCard from "../components/AccountCard";
-import { EmptyState, ErrorAlert, Loading, PageHeader, useApi } from "../components/common";
+import { EmptyState, ErrorAlert, Loading, PageHeader, StatusChip, useApi } from "../components/common";
 import { scopeParams, setScope } from "../store";
 import { SERIES, SURFACE, TEXT } from "../theme";
 import { compact, date, money, num } from "../utils/format";
@@ -317,6 +321,66 @@ function donutOptions(mode, labels, colors, cur, onClick) {
   };
 }
 
+/* ------------------------------------------------------------------ case contents */
+
+/** People (personal information) and uploaded statements of the open case — case data only. */
+function CaseContents({ navigate }) {
+  const { data: people } = useApi("/persons", { page_size: 6 });
+  const { data: statements } = useApi("/statements", { page_size: 6 });
+  return (
+    <Grid container spacing={2} sx={{ mt: 1 }}>
+      <Grid size={{ xs: 12, lg: 5 }}>
+        <CardFrame title="Personal information" subtitle={people ? `${num(people.total)} ${people.total === 1 ? "person" : "people"} in this case` : ""}
+          action={<Button size="small" endIcon={<ArrowIcon />} onClick={() => navigate("/persons")}>View all</Button>}>
+          {!people?.items?.length ? <Typography variant="body2" color="text.secondary" sx={{ py: 3, textAlign: "center" }}>No account holders found yet</Typography> : (
+            <Stack divider={<Divider flexItem />}>
+              {people.items.map((p) => (
+                <Stack key={p.person_id} direction="row" spacing={1.5} alignItems="center" sx={{ py: 1 }}>
+                  <Box sx={{ flex: 1, minWidth: 0 }}>
+                    <Typography variant="body2" fontWeight={650} noWrap>{p.full_name || "Unnamed holder"}</Typography>
+                    <Typography variant="caption" color="text.secondary" noWrap component="div">
+                      {[p.pan_masked && `PAN ${p.pan_masked}`, p.mobile_number, p.email].filter(Boolean).join(" · ") || "No identifiers on the statements"}
+                    </Typography>
+                  </Box>
+                  <Chip size="small" variant="outlined" label={`${num(p.account_count || 0)} acct`} />
+                  <StatusChip value={p.verification_status} />
+                </Stack>
+              ))}
+            </Stack>
+          )}
+        </CardFrame>
+      </Grid>
+      <Grid size={{ xs: 12, lg: 7 }}>
+        <CardFrame title="Uploaded statements" subtitle={statements ? `${num(statements.total)} statements in this case` : ""}
+          action={<Button size="small" endIcon={<ArrowIcon />} onClick={() => navigate("/statements")}>View all</Button>}>
+          {!statements?.items?.length ? <Typography variant="body2" color="text.secondary" sx={{ py: 3, textAlign: "center" }}>No statements yet</Typography> : (
+            <Box sx={{ overflowX: "auto", mx: -1 }}>
+              <Table size="small" sx={{ minWidth: 520 }}>
+                <TableHead>
+                  <TableRow><TableCell>Statement</TableCell><TableCell>Period</TableCell><TableCell align="right">Txns</TableCell><TableCell>Status</TableCell></TableRow>
+                </TableHead>
+                <TableBody>
+                  {statements.items.map((st) => (
+                    <TableRow key={st.statement_id} hover>
+                      <TableCell sx={{ maxWidth: 260 }}>
+                        <Typography variant="body2" fontWeight={600} noWrap title={st.file_name}>{st.bank_name || "Bank unknown"} · XXXX{st.account_last4 || "????"}</Typography>
+                        <Typography variant="caption" color="text.secondary" noWrap component="div">{st.file_name}</Typography>
+                      </TableCell>
+                      <TableCell sx={{ whiteSpace: "nowrap", color: "text.secondary" }}>{st.start_date ? `${date(st.start_date)} – ${date(st.end_date)}` : "—"}</TableCell>
+                      <TableCell align="right">{num(st.total_transactions)}</TableCell>
+                      <TableCell><StatusChip value={st.processing_status} /></TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </Box>
+          )}
+        </CardFrame>
+      </Grid>
+    </Grid>
+  );
+}
+
 /* ------------------------------------------------------------------ page */
 
 export default function Overview() {
@@ -326,14 +390,38 @@ export default function Overview() {
   const navigate = useNavigate();
   const params = scopeParams(scope);
   const { data, error, loading } = useApi("/dashboard/summary", params);
+  const k = data?.kpis;
+  const info = useSelector((s) => s.case.info);
+  const [busy, setBusy] = useState(false);
+  const [dlError, setDlError] = useState(null);
+  const report = async () => {
+    setBusy(true);
+    setDlError(null);
+    try {
+      await download("/reports/export", { report_type: "consolidated", format: "xlsx", ...params });
+    } catch (e) {
+      setDlError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const header = (
-    <PageHeader icon={<DashboardIcon />} title="Dashboard"
-      subtitle="Every figure is computed by the database from your statements. The AI never estimates amounts."
-      actions={<Button variant="contained" startIcon={<UploadIcon />} onClick={() => navigate("/upload")}>Upload statements</Button>} />
+    <>
+      <PageHeader icon={<DashboardIcon />} title={info?.name || "Case dashboard"}
+        subtitle={<>
+          <Box component="span" sx={{ fontFamily: "monospace", fontWeight: 700, color: "primary.main" }}>{info?.case_number}</Box>
+          {info?.status === "closed" ? " · closed" : ""} · Only this case's statements are shown. Every figure is computed by the database; the AI never estimates amounts.
+        </>}
+        actions={<>
+          <Button startIcon={<CasesIcon />} onClick={() => navigate("/")}>All cases</Button>
+          <Button variant="outlined" startIcon={<DownloadIcon />} disabled={busy || !k?.transactions} onClick={report}>Download report</Button>
+          <Button variant="contained" startIcon={<UploadIcon />} onClick={() => navigate("/upload")}>Upload statements</Button>
+        </>} />
+      <ErrorAlert error={dlError} />
+    </>
   );
   if (error) return <>{header}<ErrorAlert error={error} /></>;
-  const k = data?.kpis;
   const c = data?.charts;
   const cur = c?.currency;
   const drill = (patch) => {
@@ -345,7 +433,7 @@ export default function Overview() {
     return (
       <>{header}
         <EmptyState title="No statements yet" icon={<UploadIcon fontSize="large" />}>
-          Upload bank statements (PDF, Excel, CSV, XML, text or scans) to build your dashboard.
+          Upload this case's bank statements (PDF, Excel, CSV, XML, text or scans) — single files or a whole folder — to build its dashboard.
           <Box sx={{ mt: 2 }}><Button variant="contained" startIcon={<UploadIcon />} onClick={() => navigate("/upload")}>Upload statements</Button></Box>
         </EmptyState>
       </>
@@ -381,6 +469,7 @@ export default function Overview() {
             </Box>
           ))}
           <CountStrip k={k} navigate={navigate} />
+          <CaseContents navigate={navigate} />
           <BankSection params={params} scope={scope} dispatch={dispatch} navigate={navigate} />
 
           {c && !c.empty && (

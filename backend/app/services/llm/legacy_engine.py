@@ -58,8 +58,10 @@ class LegacyPromptEngine(BaseEngine):
         cm: ColumnMapping = run.data
         self._mapping_cache[d["segment_label"]] = cm
         header = next((r["cells"] for r in d.get("first_rows", []) if r["row"] == cm.header_row_number), [])
+        # The old pipeline proceeded whenever a date column was mapped, whatever is_transaction_table said.
+        is_txn = bool(cm.is_transaction_table or cm.date_column)
         run.data = StatementStructure(
-            is_bank_statement=cm.is_transaction_table, content_type="transaction_table" if cm.is_transaction_table else "other",
+            is_bank_statement=is_txn, content_type="transaction_table" if is_txn else "other",
             header_row_number=cm.header_row_number, column_headers=[c for c in header if c],
             amount_layout=LAYOUT.get(cm.amount_sign_convention or "", "unknown"), date_format=cm.date_format, currency=cm.currency)
         return run

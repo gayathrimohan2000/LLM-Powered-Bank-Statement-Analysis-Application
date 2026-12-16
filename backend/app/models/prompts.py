@@ -68,6 +68,8 @@ class AICallLog(Base):
     __tablename__ = "ai_call_logs"
     call_id: Mapped[uuid.UUID] = uuid_pk()
     workspace_id: Mapped[uuid.UUID] = uuid_fk(WS_FK, ondelete="CASCADE", index=False)
+    # The case whose data was sent (NULL for workspace-level calls such as prompt tests). No FK: logs outlive cases.
+    case_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
     prompt_id: Mapped[str] = mapped_column(String(64), nullable=False)
     prompt_version: Mapped[str] = mapped_column(String(40), nullable=False)
     prompt_source: Mapped[str] = mapped_column(String(20), nullable=False)  # file | custom | legacy_text | draft

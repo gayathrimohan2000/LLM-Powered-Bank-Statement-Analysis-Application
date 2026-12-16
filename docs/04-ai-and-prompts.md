@@ -78,7 +78,7 @@ Statement content, including narrations, header text and file names, is untruste
 - PAN-like tokens
 - runs of six or more digits
 
-Structure, metadata and text/OCR extraction must see the document as written. Everything stays on the local Ollama server, and PAN and account numbers are encrypted as soon as they are validated. The relationship prompt never receives a PAN or DOB value, only whether two values are the same. `ai_call_logs` stores counts, timings and versions, never content. Prompt test runs store the test input that an admin typed in.
+Structure, metadata and text/OCR extraction must see the document as written. Everything stays on the local Ollama server, and PAN and account numbers are encrypted as soon as they are validated. The relationship prompt never receives a PAN or DOB value, only whether two values are the same. Every LLM request is built from the data of one case only, and the categorisation cache is kept per case, so nothing learned in one case is reused in another ([07-case-management.md](07-case-management.md)). `ai_call_logs` stores the case, counts, timings and versions, never content. Prompt test runs store the test input that an admin typed in.
 
 ## 5. Prompt Management (AI Settings → Prompts)
 

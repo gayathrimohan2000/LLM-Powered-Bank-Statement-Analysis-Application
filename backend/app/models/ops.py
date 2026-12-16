@@ -3,22 +3,31 @@ from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import (
-    Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, text,
+    Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, Numeric, String, Text, UniqueConstraint, text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
-from app.models.common import created_ts, updated_ts, uuid_fk, uuid_pk
+from app.models.common import created_ts, updated_ts, uuid_col, uuid_fk, uuid_pk
 from app.models.enums import JOB_STATUS, JOB_TYPES, REVIEW_STATUS, REVIEW_TYPES, STAGING_STATUS, ck_in
 
 WS_FK = "workspaces.workspace_id"
+
+
+def case_fk(name: str):
+    return ForeignKeyConstraint(["case_id", "workspace_id"], ["cases.case_id", "cases.workspace_id"], ondelete="CASCADE", name=name)
+
+
+def file_case_fk(name: str):
+    return ForeignKeyConstraint(["file_id", "case_id"], ["uploaded_files.file_id", "uploaded_files.case_id"], ondelete="CASCADE", name=name)
 
 
 class ProcessingJob(Base):
     __tablename__ = "processing_jobs"
     job_id: Mapped[uuid.UUID] = uuid_pk()
     workspace_id: Mapped[uuid.UUID] = uuid_fk(WS_FK, ondelete="CASCADE")
+    case_id: Mapped[uuid.UUID] = uuid_col(index=True)
     file_id: Mapped[uuid.UUID | None] = uuid_fk("uploaded_files.file_id", ondelete="CASCADE", nullable=True)
     statement_id: Mapped[uuid.UUID | None] = uuid_fk("bank_statements.statement_id", ondelete="SET NULL", nullable=True)
     job_type: Mapped[str] = mapped_column(String(30), nullable=False)
@@ -39,6 +48,9 @@ class ProcessingJob(Base):
         CheckConstraint(ck_in("job_status", JOB_STATUS), name="job_status"),
         CheckConstraint("processed_records >= 0 AND failed_records >= 0 AND total_records >= 0", name="counts_nonneg"),
         Index("ix_job_ws_status", "workspace_id", "job_status"),
+        Index("ix_job_case_status", "case_id", "job_status"),
+        case_fk("fk_job_case_ws"),
+        file_case_fk("fk_job_file_case"),
     )
 
 
@@ -51,6 +63,7 @@ class ExtractionStaging(Base):
     __tablename__ = "extraction_staging"
     staging_id: Mapped[uuid.UUID] = uuid_pk()
     workspace_id: Mapped[uuid.UUID] = uuid_fk(WS_FK, ondelete="CASCADE")
+    case_id: Mapped[uuid.UUID] = uuid_col(index=True)
     file_id: Mapped[uuid.UUID] = uuid_fk("uploaded_files.file_id", ondelete="CASCADE")
     segment_index: Mapped[int] = mapped_column(Integer, nullable=False)
     segment_label: Mapped[str | None] = mapped_column(String(255))
@@ -75,6 +88,8 @@ class ExtractionStaging(Base):
         UniqueConstraint("file_id", "segment_index", name="uq_staging_file_segment"),
         CheckConstraint(ck_in("status", STAGING_STATUS), name="status"),
         CheckConstraint(ck_in("extraction_mode", ("table", "text")), name="mode"),
+        case_fk("fk_staging_case_ws"),
+        file_case_fk("fk_staging_file_case"),
     )
 
 
@@ -82,6 +97,7 @@ class ManualReviewItem(Base):
     __tablename__ = "manual_review_queue"
     review_id: Mapped[uuid.UUID] = uuid_pk()
     workspace_id: Mapped[uuid.UUID] = uuid_fk(WS_FK, ondelete="CASCADE")
+    case_id: Mapped[uuid.UUID] = uuid_col(index=True)
     review_type: Mapped[str] = mapped_column(String(40), nullable=False)
     entity_type: Mapped[str | None] = mapped_column(String(40))
     entity_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
@@ -100,6 +116,9 @@ class ManualReviewItem(Base):
         CheckConstraint(ck_in("review_type", REVIEW_TYPES), name="review_type"),
         CheckConstraint(ck_in("status", REVIEW_STATUS), name="status"),
         Index("ix_review_ws_status_type", "workspace_id", "status", "review_type"),
+        Index("ix_review_case_status_type", "case_id", "status", "review_type"),
+        case_fk("fk_review_case_ws"),
+        file_case_fk("fk_review_file_case"),
         # At most one open review item per (type, entity) — makes reprocessing idempotent.
         Index("uq_review_open_entity", "workspace_id", "review_type", "entity_id", unique=True,
               postgresql_where=text("status = 'pending' AND entity_id IS NOT NULL")),
@@ -110,6 +129,8 @@ class AuditLog(Base):
     __tablename__ = "audit_logs"
     audit_id: Mapped[uuid.UUID] = uuid_pk()
     workspace_id: Mapped[uuid.UUID | None] = uuid_fk(WS_FK, ondelete="CASCADE", nullable=True)
+    # Kept (SET NULL) when the case is deleted, so the deletion itself stays auditable.
+    case_id: Mapped[uuid.UUID | None] = uuid_fk("cases.case_id", ondelete="SET NULL", nullable=True)
     user_id: Mapped[uuid.UUID | None] = uuid_fk("users.user_id", ondelete="SET NULL", nullable=True)
     action: Mapped[str] = mapped_column(String(100), nullable=False)
     entity_type: Mapped[str | None] = mapped_column(String(50))

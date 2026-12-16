@@ -38,6 +38,10 @@ const scopeSlice = createSlice({
       return emptyScope;
     },
   },
+  // filters name people/accounts/statements of one case: start clean in every case
+  extraReducers: (b) => {
+    b.addMatcher((a) => a.type === "case/openCase" || a.type === "case/closeCase", () => emptyScope);
+  },
 });
 
 const uiSlice = createSlice({
@@ -62,24 +66,55 @@ const uiSlice = createSlice({
       state.uploads = [];
     },
   },
+  extraReducers: (b) => {
+    b.addMatcher((a) => a.type === "case/openCase" || a.type === "case/closeCase", (state) => {
+      state.uploads = [];
+      state.activeJobs = 0;
+    });
+  },
+});
+
+/** The open case. Every case-scoped request carries it as X-Case-ID; the backend restricts all data to it. */
+const savedCase = JSON.parse(sessionStorage.getItem("bsa-case") || "null");
+const caseSlice = createSlice({
+  name: "case",
+  initialState: savedCase || { caseId: null, info: null },
+  reducers: {
+    openCase(_state, { payload }) {
+      return { caseId: payload.case_id, info: { case_number: payload.case_number, name: payload.name, status: payload.status } };
+    },
+    caseInfo(state, { payload }) {
+      if (state.caseId === payload.case_id) state.info = { case_number: payload.case_number, name: payload.name, status: payload.status };
+    },
+    closeCase() {
+      return { caseId: null, info: null };
+    },
+  },
+  extraReducers: (b) => {
+    b.addCase(authSlice.actions.logout, () => ({ caseId: null, info: null }));
+    b.addCase(authSlice.actions.switchWorkspace, () => ({ caseId: null, info: null }));
+  },
 });
 
 export const { loggedIn, switchWorkspace, logout } = authSlice.actions;
+export const { openCase, caseInfo, closeCase } = caseSlice.actions;
 export const { setScope, resetScope } = scopeSlice.actions;
 export const { toggleSidebar, toggleMode, addUploads, clearUploads, dataChanged } = uiSlice.actions;
 
 export const store = configureStore({
-  reducer: { auth: authSlice.reducer, scope: scopeSlice.reducer, ui: uiSlice.reducer },
+  reducer: { auth: authSlice.reducer, case: caseSlice.reducer, scope: scopeSlice.reducer, ui: uiSlice.reducer },
 });
 
 // Token lives in sessionStorage (cleared when the browser tab closes).
 store.subscribe(() => {
-  const { auth } = store.getState();
+  const { auth, case: c } = store.getState();
   if (auth.token) sessionStorage.setItem("bsa-auth", JSON.stringify(auth));
   else sessionStorage.removeItem("bsa-auth");
+  if (c.caseId) sessionStorage.setItem("bsa-case", JSON.stringify(c));
+  else sessionStorage.removeItem("bsa-case");
 });
 
-bindStore(store, logout);
+bindStore(store, logout, closeCase);
 
 export function scopeParams(scope) {
   const { view, ...rest } = scope;

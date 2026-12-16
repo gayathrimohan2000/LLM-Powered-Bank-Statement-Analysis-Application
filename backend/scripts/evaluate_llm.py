@@ -45,7 +45,15 @@ class Client:
         self.headers: dict[str, str] = {}
 
     def call(self, method: str, url: str, **kw):
-        r = self.http.request(method, url, headers=self.headers, **kw)
+        for attempt in range(4):
+            try:
+                r = self.http.request(method, url, headers=self.headers, **kw)
+                break
+            except httpx.TransportError:
+                # a dropped keep-alive connection while polling must not end a long run; never re-send a write
+                if method != "GET" or attempt == 3:
+                    raise
+                time.sleep(2 * (attempt + 1))
         if r.status_code >= 400:
             raise RuntimeError(f"{method} {url} -> {r.status_code}: {r.text[:400]}")
         return r.json() if r.content else None
@@ -56,6 +64,9 @@ class Client:
                                                          "password": uuid.uuid4().hex, "workspace_name": "LLM evaluation"})
         self.headers = {"Authorization": f"Bearer {data['access_token']}",
                         "X-Workspace-ID": data["workspaces"][0]["workspace_id"]}
+        # all evaluation data lives in one case of its own
+        case = self.call("POST", "/cases", json={"name": f"LLM evaluation {uuid.uuid4().hex[:6]}"})
+        self.headers["X-Case-ID"] = case["case_id"]
 
     def all_pages(self, url: str, params: dict | None = None) -> list[dict]:
         out, page = [], 1

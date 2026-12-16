@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.common import get_in_workspace
-from app.core.deps import WorkspaceContext, require
+from app.core.deps import WorkspaceContext, require, require_case
 from app.db.session import get_db
 from app.models import Category, CategorySuggestion, ManualReviewItem, Subcategory, TransactionClassification
 from app.schemas.api import (
@@ -108,14 +108,14 @@ def delete_subcategory(category_id: uuid.UUID, subcategory_id: uuid.UUID, ctx: W
 
 
 @router.get("/suggestions", response_model=list[SuggestionOut], summary="AI-suggested categories awaiting approval")
-def suggestions(status: str = "pending", ctx: WorkspaceContext = Depends(require("view")), db: Session = Depends(get_db)):
+def suggestions(status: str = "pending", ctx: WorkspaceContext = Depends(require_case("view")), db: Session = Depends(get_db)):
     return [SuggestionOut.model_validate(s) for s in db.scalars(
         select(CategorySuggestion).where(CategorySuggestion.workspace_id == ctx.workspace_id, CategorySuggestion.status == status)
         .order_by(CategorySuggestion.occurrences.desc()))]
 
 
 @router.post("/suggestions/{suggestion_id}", response_model=SuggestionOut)
-def decide_suggestion(suggestion_id: uuid.UUID, body: SuggestionDecision, ctx: WorkspaceContext = Depends(require("manage_categories")),
+def decide_suggestion(suggestion_id: uuid.UUID, body: SuggestionDecision, ctx: WorkspaceContext = Depends(require_case("manage_categories")),
                       db: Session = Depends(get_db)):
     s = get_in_workspace(db, CategorySuggestion, suggestion_id, ctx.workspace_id)
     if s.status != "pending":

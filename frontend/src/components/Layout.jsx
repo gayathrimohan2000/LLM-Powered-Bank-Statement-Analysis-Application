@@ -26,17 +26,22 @@ import LogoutIcon from "@mui/icons-material/LogoutRounded";
 import BellIcon from "@mui/icons-material/NotificationsNoneRounded";
 import LogoIcon from "@mui/icons-material/QueryStatsRounded";
 import WorkspaceIcon from "@mui/icons-material/WorkspacesRounded";
+import CasesIcon from "@mui/icons-material/WorkRounded";
+import SwitchIcon from "@mui/icons-material/UnfoldMoreRounded";
+import CheckIcon from "@mui/icons-material/CheckRounded";
 import { useDispatch, useSelector } from "react-redux";
 import api from "../api/client";
-import { dataChanged, logout, switchWorkspace, toggleMode, toggleSidebar } from "../store";
+import { caseInfo, closeCase, dataChanged, logout, openCase, switchWorkspace, toggleMode, toggleSidebar } from "../store";
 import { BRAND } from "../theme";
 import { useApi } from "./common";
 
+// Case pages (everything but Cases and Settings) work on the open case only, and are listed only while a case is open.
 export const NAV_GROUPS = [
-  { label: "Overview", items: [["/", "Dashboard", DashboardIcon], ["/insights", "AI Insights", InsightsIcon], ["/assistant", "AI Assistant", ChatIcon]] },
-  { label: "Data", items: [["/upload", "Upload", UploadIcon], ["/statements", "Statements", FolderIcon], ["/transactions", "Transactions", ListIcon],
+  { label: "Cases", items: [["/", "All cases", CasesIcon]] },
+  { label: "Case", needsCase: true, items: [["/dashboard", "Case dashboard", DashboardIcon], ["/insights", "AI Insights", InsightsIcon], ["/assistant", "AI Assistant", ChatIcon]] },
+  { label: "Data", needsCase: true, items: [["/upload", "Upload", UploadIcon], ["/statements", "Statements", FolderIcon], ["/transactions", "Transactions", ListIcon],
     ["/accounts", "Bank Accounts", BankIcon], ["/persons", "People", PersonIcon]] },
-  { label: "Analysis", items: [["/categories", "AI Categories", CategoryIcon], ["/review", "Manual Review", ReviewIcon], ["/reports", "Reports", ReportIcon]] },
+  { label: "Analysis", needsCase: true, items: [["/categories", "AI Categories", CategoryIcon], ["/review", "Manual Review", ReviewIcon], ["/reports", "Reports", ReportIcon]] },
   { label: "Settings", items: [["/category-management", "Categories", TuneIcon], ["/settings", "AI Model", SettingsIcon], ["/users", "Users & Audit", UsersIcon]] },
 ];
 export const NAV = NAV_GROUPS.flatMap((g) => g.items);
@@ -63,6 +68,8 @@ function Brand({ open }) {
 function SidebarContent({ open, pending, onNavigate }) {
   const { pathname } = useLocation();
   const activeJobs = useSelector((s) => s.ui.activeJobs);
+  const { caseId, info } = useSelector((s) => s.case);
+  const groups = NAV_GROUPS.filter((g) => !g.needsCase || caseId);
   return (
     <Box sx={{ height: "100%", display: "flex", flexDirection: "column", background: BRAND.sidebar, color: "#cbd5e1" }}>
       <Brand open={open} />
@@ -70,11 +77,13 @@ function SidebarContent({ open, pending, onNavigate }) {
         scrollbarWidth: "thin", scrollbarColor: "rgba(255,255,255,.15) transparent",
         "&::-webkit-scrollbar": { width: 6 }, "&::-webkit-scrollbar-thumb": { background: "rgba(255,255,255,.15)", borderRadius: 3 },
         "&::-webkit-scrollbar-track": { background: "transparent" } }}>
-        {NAV_GROUPS.map((g) => (
+        {groups.map((g) => (
           <Box key={g.label} sx={{ mt: 1.25 }}>
             {open ? (
-              <Typography sx={{ px: 1.5, mb: 0.5, fontSize: 10.5, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase",
-                color: "rgba(255,255,255,.35)" }}>{g.label}</Typography>
+              <Typography noWrap sx={{ px: 1.5, mb: 0.5, fontSize: 10.5, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase",
+                color: "rgba(255,255,255,.35)" }} title={g.label === "Case" ? info?.name : undefined}>
+                {g.label === "Case" && info ? `${info.case_number} · ${info.name}` : g.label}
+              </Typography>
             ) : <Divider sx={{ borderColor: "rgba(255,255,255,.08)", mx: 1, mb: 1 }} />}
             {g.items.map(([to, text, Icon]) => {
               const active = to === "/" ? pathname === "/" : pathname.startsWith(to);
@@ -133,7 +142,16 @@ export default function Layout() {
   const { pathname } = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [menu, setMenu] = useState(null);
-  const { data: reviewStats } = useApi("/review/stats", null, { interval: 30000 });
+  const [caseMenu, setCaseMenu] = useState(null);
+  const { caseId, info } = useSelector((s) => s.case);
+  const { data: reviewStats } = useApi(caseId ? "/review/stats" : null, null, { interval: 30000, enabled: !!caseId });
+  const caseList = useApi(caseMenu ? "/cases" : null, { page_size: 20, status: "open" }, { enabled: !!caseMenu, live: false });
+  // The open case may have been renamed, closed or deleted elsewhere: refresh its name, or leave it if it is gone.
+  useEffect(() => {
+    if (!caseId) return;
+    api.get(`/cases/${caseId}`).then((r) => dispatch(caseInfo(r.data)))
+      .catch((e) => { if (e?.response?.status === 404) dispatch(closeCase()); });
+  }, [caseId, dispatch]);
   // Live updates: poll a cheap change stamp; when it moves, every page refetches its data quietly (no reload).
   const activeJobs = useSelector((s) => s.ui.activeJobs);
   useEffect(() => {
@@ -150,8 +168,8 @@ export default function Layout() {
     tick();
     const t = setInterval(tick, activeJobs ? 3000 : 6000);
     return () => { alive = false; clearInterval(t); };
-  }, [dispatch, workspaceId, activeJobs > 0]); // eslint-disable-line react-hooks/exhaustive-deps
-  const pending = reviewStats ? Object.values(reviewStats).reduce((a, b) => a + b, 0) : 0;
+  }, [dispatch, workspaceId, caseId, activeJobs > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pending = caseId && reviewStats ? Object.values(reviewStats).reduce((a, b) => a + b, 0) : 0;
   const open = mobile ? true : sidebarOpen;
   const width = mobile ? 0 : sidebarOpen ? WIDE : NARROW;
   const current = NAV.find(([to]) => (to === "/" ? pathname === "/" : pathname.startsWith(to)));
@@ -184,10 +202,46 @@ export default function Layout() {
           </IconButton>
           <Box sx={{ flex: 1, minWidth: 0 }}>
             <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600, display: { xs: "none", sm: "block" }, lineHeight: 1.2 }}>
-              {group?.label || "Workspace"}
+              {group?.needsCase && info ? `${info.case_number} · ${group.label}` : group?.label || "Workspace"}
             </Typography>
-            <Typography sx={{ fontWeight: 700, fontSize: 17, letterSpacing: "-0.01em", lineHeight: 1.25 }} noWrap>{current?.[1] || "Dashboard"}</Typography>
+            <Typography sx={{ fontWeight: 700, fontSize: 17, letterSpacing: "-0.01em", lineHeight: 1.25 }} noWrap>{current?.[1] || "Cases"}</Typography>
           </Box>
+          <Tooltip title={caseId ? "Switch case" : "Open a case to upload and analyse statements"}>
+            <Box component="button" onClick={(e) => setCaseMenu(e.currentTarget)} aria-label="switch case"
+              sx={{ display: "flex", alignItems: "center", gap: 1, px: 1.25, py: 0.6, maxWidth: { xs: 150, sm: 280 }, cursor: "pointer",
+                border: 1, borderColor: caseId ? "primary.main" : "divider", borderRadius: 2, bgcolor: caseId ? alpha(theme.palette.primary.main, 0.08) : "transparent",
+                color: "text.primary", font: "inherit" }}>
+              <CasesIcon sx={{ fontSize: 18, color: caseId ? "primary.main" : "text.secondary" }} />
+              <Box sx={{ minWidth: 0, textAlign: "left" }}>
+                <Typography noWrap sx={{ fontSize: 11, fontWeight: 700, fontFamily: "monospace", color: "primary.main", lineHeight: 1.1 }}>
+                  {info?.case_number || "No case open"}
+                </Typography>
+                {info && <Typography noWrap sx={{ fontSize: 13, fontWeight: 600, lineHeight: 1.2 }}>{info.name}</Typography>}
+              </Box>
+              <SwitchIcon sx={{ fontSize: 18, color: "text.secondary" }} />
+            </Box>
+          </Tooltip>
+          <Menu anchorEl={caseMenu} open={!!caseMenu} onClose={() => setCaseMenu(null)} PaperProps={{ sx: { mt: 1, minWidth: 280, maxHeight: 420 } }}>
+            <Typography variant="caption" color="text.secondary" sx={{ px: 2, fontWeight: 700 }}>OPEN CASES</Typography>
+            {(caseList.data?.items || []).map((c) => (
+              <MenuItem key={c.case_id} selected={c.case_id === caseId}
+                onClick={() => { setCaseMenu(null); if (c.case_id !== caseId) { dispatch(openCase(c)); navigate("/dashboard"); } }}>
+                <ListItemIcon>{c.case_id === caseId ? <CheckIcon fontSize="small" /> : null}</ListItemIcon>
+                <Box sx={{ minWidth: 0 }}>
+                  <Typography noWrap variant="body2" fontWeight={600}>{c.name}</Typography>
+                  <Typography variant="caption" color="text.secondary" sx={{ fontFamily: "monospace" }}>{c.case_number}</Typography>
+                </Box>
+              </MenuItem>
+            ))}
+            {caseList.data && !caseList.data.items.length && <MenuItem disabled>No open cases</MenuItem>}
+            <Divider />
+            <MenuItem onClick={() => { setCaseMenu(null); navigate("/"); }}><ListItemIcon><CasesIcon fontSize="small" /></ListItemIcon>All cases…</MenuItem>
+            {caseId && (
+              <MenuItem onClick={() => { setCaseMenu(null); dispatch(closeCase()); navigate("/"); }}>
+                <ListItemIcon><LogoutIcon fontSize="small" /></ListItemIcon>Leave this case
+              </MenuItem>
+            )}
+          </Menu>
           <Select size="small" value={workspaceId || ""} renderValue={() => ws?.name || "Workspace"}
             onChange={(e) => { dispatch(switchWorkspace(e.target.value)); window.location.reload(); }}
             startAdornment={<WorkspaceIcon sx={{ fontSize: 18, mr: 1, color: "text.secondary" }} />}
@@ -199,7 +253,7 @@ export default function Layout() {
             ))}
           </Select>
           <Tooltip title={pending ? `${pending} items need review` : "Nothing to review"}>
-            <IconButton onClick={() => navigate("/review")}><Badge color="warning" badgeContent={pending} max={99}><BellIcon /></Badge></IconButton>
+            <IconButton disabled={!caseId} onClick={() => navigate("/review")}><Badge color="warning" badgeContent={pending} max={99}><BellIcon /></Badge></IconButton>
           </Tooltip>
           <Tooltip title={mode === "light" ? "Dark mode" : "Light mode"}>
             <IconButton onClick={() => dispatch(toggleMode())}>{mode === "light" ? <DarkIcon /> : <LightIcon />}</IconButton>

@@ -1,3 +1,4 @@
+from app.models.cases import Case, UploadBatch  # noqa: F401
 from app.models.classification import (  # noqa: F401
     Category, CategorySuggestion, ClassificationCache, Subcategory, TransactionClassification,
 )

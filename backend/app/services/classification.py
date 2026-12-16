@@ -14,6 +14,7 @@ from rapidfuzz import fuzz
 from sqlalchemy import exists, select, update
 from sqlalchemy.orm import Session
 
+from app.core.case_scope import current_case
 from app.core.crypto import global_hash, redact_for_llm
 from app.models import (
     AIModelSetting, Category, CategorySuggestion, ClassificationCache, ManualReviewItem, Subcategory, Transaction,
@@ -253,7 +254,7 @@ def _store(db: Session, ws, txn: Transaction, v: Validated, model: str, model_ve
            prompt_version: str = "cache") -> TransactionClassification:
     db.execute(update(TransactionClassification).where(TransactionClassification.transaction_id == txn.transaction_id,
                                                        TransactionClassification.is_current.is_(True)).values(is_current=False))
-    c = TransactionClassification(workspace_id=ws, transaction_id=txn.transaction_id, category_id=v.category.category_id,
+    c = TransactionClassification(workspace_id=ws, case_id=txn.case_id, transaction_id=txn.transaction_id, category_id=v.category.category_id,
                                   subcategory_id=v.subcategory.subcategory_id if v.subcategory else None,
                                   merchant_name=v.merchant, confidence_score=v.confidence, classification_reason=v.reason,
                                   model_name=model, model_version=model_version, prompt_version=prompt_version[:120],
@@ -270,12 +271,12 @@ def _store(db: Session, ws, txn: Transaction, v: Validated, model: str, model_ve
 
 def _record_suggestion(db: Session, ws, name: str, sub: str | None, txn: Transaction, reason: str) -> None:
     existing = db.scalar(select(CategorySuggestion).where(
-        CategorySuggestion.workspace_id == ws, CategorySuggestion.status == "pending",
+        CategorySuggestion.workspace_id == ws, CategorySuggestion.case_id == txn.case_id, CategorySuggestion.status == "pending",
         CategorySuggestion.suggested_category.ilike(name)))
     if existing:
         existing.occurrences += 1
         return
-    s = CategorySuggestion(workspace_id=ws, suggested_category=name, suggested_subcategory=sub, reason=reason[:1000],
+    s = CategorySuggestion(workspace_id=ws, case_id=txn.case_id, suggested_category=name, suggested_subcategory=sub, reason=reason[:1000],
                            example_transaction_id=txn.transaction_id, status="pending")
     db.add(s)
     db.flush()
@@ -292,7 +293,7 @@ def _txn_payload(i: int, txn: Transaction) -> dict:
 
 
 def pending_transactions(db: Session, ws, statement_id=None, transaction_ids=None, include_ai: bool = False) -> list[Transaction]:
-    q = select(Transaction).where(Transaction.workspace_id == ws)
+    q = select(Transaction).where(Transaction.workspace_id == ws, Transaction.case_id == current_case(db))
     if statement_id:
         q = q.where(Transaction.statement_id == statement_id)
     if transaction_ids:
@@ -319,7 +320,7 @@ def classify_transactions(db: Session, pm, ws, txns: list[Transaction], *, progr
 
     for txn in txns:
         if use_cache:
-            entry = db.scalar(select(ClassificationCache).where(ClassificationCache.workspace_id == ws,
+            entry = db.scalar(select(ClassificationCache).where(ClassificationCache.case_id == txn.case_id,
                                                                 ClassificationCache.cache_key == cache_key(ws, txn)))
             cat = db.get(Category, entry.category_id) if entry else None
             if entry and cat and cat.is_active and (cat.allowed_direction in ("both", txn.transaction_type)):
@@ -383,14 +384,15 @@ def classify_transactions(db: Session, pm, ws, txns: list[Transaction], *, progr
 
 def _upsert_cache(db: Session, ws, txn: Transaction, category_id, subcategory_id, merchant, channel, confidence, source: str) -> None:
     key = cache_key(ws, txn)
-    entry = db.scalar(select(ClassificationCache).where(ClassificationCache.workspace_id == ws, ClassificationCache.cache_key == key))
+    # The cache is per case: what one case's data taught is never reused for another case.
+    entry = db.scalar(select(ClassificationCache).where(ClassificationCache.case_id == txn.case_id, ClassificationCache.cache_key == key))
     if entry:
         if entry.source == "manual" and source != "manual":
             return
         entry.category_id, entry.subcategory_id, entry.merchant_name = category_id, subcategory_id, merchant
         entry.payment_channel, entry.confidence_score, entry.source = channel, confidence, source
         return
-    db.add(ClassificationCache(workspace_id=ws, cache_key=key, transaction_type=txn.transaction_type, category_id=category_id,
+    db.add(ClassificationCache(workspace_id=ws, case_id=txn.case_id, cache_key=key, transaction_type=txn.transaction_type, category_id=category_id,
                                subcategory_id=subcategory_id, merchant_name=merchant, payment_channel=channel,
                                confidence_score=confidence, source=source))
     db.flush()
@@ -409,7 +411,7 @@ def manual_classify(db: Session, ws, txn: Transaction, category_id, subcategory_
             raise ValueError("Subcategory does not belong to the selected category")
     db.execute(update(TransactionClassification).where(TransactionClassification.transaction_id == txn.transaction_id,
                                                        TransactionClassification.is_current.is_(True)).values(is_current=False))
-    c = TransactionClassification(workspace_id=ws, transaction_id=txn.transaction_id, category_id=cat.category_id,
+    c = TransactionClassification(workspace_id=ws, case_id=txn.case_id, transaction_id=txn.transaction_id, category_id=cat.category_id,
                                   subcategory_id=sub.subcategory_id if sub else None, merchant_name=(merchant or None) and merchant[:255],
                                   confidence_score=Decimal("1"), classification_reason=note or "Manually verified by reviewer",
                                   model_name="manual", prompt_version="manual", classification_status="manual",

@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError
 
 from app.api.routes import (
-    auth, categories, dashboard, entities, files, prompts, reports, review, settings, system, transactions, workspaces,
+    auth, cases, categories, dashboard, entities, files, prompts, reports, review, settings, system, transactions, workspaces,
 )
 from app.core.config import get_settings
 
@@ -28,7 +28,7 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
 )
 app.add_middleware(CORSMiddleware, allow_origins=s.cors_origin_list, allow_credentials=False,
-                   allow_methods=["*"], allow_headers=["Authorization", "Content-Type", "X-Workspace-ID"])
+                   allow_methods=["*"], allow_headers=["Authorization", "Content-Type", "X-Workspace-ID", "X-Case-ID"])
 
 
 @app.middleware("http")
@@ -54,5 +54,5 @@ async def validation(_: Request, exc: RequestValidationError):
         {"loc": e.get("loc"), "msg": e.get("msg")} for e in exc.errors()]})
 
 
-for r in (auth, workspaces, files, entities, transactions, categories, review, dashboard, reports, settings, prompts, system):
+for r in (auth, workspaces, cases, files, entities, transactions, categories, review, dashboard, reports, settings, prompts, system):
     app.include_router(r.router, prefix="/api")

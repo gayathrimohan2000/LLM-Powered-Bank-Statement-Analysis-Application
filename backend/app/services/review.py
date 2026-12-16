@@ -111,7 +111,7 @@ def _unidentified_holder(db, ctx, item, action, p):
         if not p.get("full_name"):
             raise ReviewError("full_name is required")
         pan = normalize_pan(p.get("pan_number"))
-        person = PersonalInformation(workspace_id=ctx.workspace_id, full_name=p["full_name"][:255],
+        person = PersonalInformation(workspace_id=ctx.workspace_id, case_id=ctx.case_id, full_name=p["full_name"][:255],
                                      normalized_name=normalize_name(p["full_name"]), pan_number=encrypt(pan),
                                      pan_fingerprint=fingerprint("pan", ctx.workspace_id, pan) if pan else None,
                                      verification_status="verified")
@@ -195,7 +195,7 @@ def _potential_dup(db, ctx, item, action, p):
         n = src.original_record.get("normalized", {})
         ttype = "debit" if n.get("debit") is not None else "credit"
         amount = Decimal(n["debit"] if ttype == "debit" else n["credit"])
-        txn = Transaction(workspace_id=ctx.workspace_id, account_id=statement.account_id, statement_id=statement.statement_id,
+        txn = Transaction(workspace_id=ctx.workspace_id, case_id=statement.case_id, account_id=statement.account_id, statement_id=statement.statement_id,
                           transaction_date=date.fromisoformat(n["transaction_date"]),
                           value_date=date.fromisoformat(n["value_date"]) if n.get("value_date") else None,
                           description=n["description"], debit_amount=amount if ttype == "debit" else None,

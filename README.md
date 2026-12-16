@@ -16,6 +16,10 @@ It does not use or depend on any other application. All AI inference runs on a l
 
 ## What it does
 
+**Cases.** All work happens inside a *case*, with a unique case number such as `CASE-000123`. Each case is an independent container for one investigation or customer file. Its people, accounts, statements, transactions and AI categories are never matched or merged with another case, so the same customer, PAN, account or statement can be analysed in several cases independently. Create, open, rename, close and delete cases on the **Cases** start page. Each case has its own dashboard and reports. See [docs/07-case-management.md](docs/07-case-management.md).
+
+**Folder upload.** Upload single files or a whole folder, subfolders included, into the open case. Every file and everything extracted from it gets the case ID. Uploading the same folder again into the same case skips unchanged files (duplicate detection by case ID + file hash) and processes only new or modified ones.
+
 **Input formats.** Upload CSV, XLS, XLSX, JSON, XML, text PDFs, scanned PDFs (OCR) and TXT. Several files can be uploaded at once, and one file may hold several accounts or statements. Each file shows its own live status.
 
 **Structured JSON prompts.** Every AI step uses its own versioned JSON prompt in `backend/prompts/`. Each prompt has a role, an objective, instructions, an input and an output JSON Schema, validation rules, examples and error handling. A central Prompt Manager validates the input, sends the prompt to the local model with the output schema as a decoding constraint, validates the reply with JSON Schema and Pydantic, retries invalid answers and logs the prompt and model version of every call. Admins can view, edit, validate, test, version, activate and restore prompts under **AI settings → Prompts**, with no Python change.
@@ -30,7 +34,7 @@ It does not use or depend on any other application. All AI inference runs on a l
 - A masked account number is never treated as a unique identifier.
 
 **Duplicates and overlap.**
-- An identical file upload is detected.
+- An identical file upload within the same case is detected.
 - Rows that overlap with an earlier statement are linked to the existing transaction rather than duplicated.
 - Weak matches go to review, with the LLM's same/different opinion for each pair. The AI never deletes or merges transactions.
 
@@ -55,7 +59,7 @@ It does not use or depend on any other application. All AI inference runs on a l
 **Reports.** Transactions, monthly, category, income/expense and consolidated reports in Excel, CSV, JSON or PDF. Every export includes all matching rows, not one page.
 
 **Security.**
-- Role-based access with five roles, and isolation between workspaces.
+- Role-based access with five roles, isolation between workspaces, and isolation between cases enforced by the database (composite foreign keys), the API (`X-Case-ID` validated on every case request) and an automatic per-request query scope.
 - Sensitive fields are encrypted at rest. Revealing a full PAN or account number requires the admin role and is audited.
 - Defences against prompt injection, formula injection in CSV exports, XXE in XML uploads and path traversal.
 
@@ -111,7 +115,7 @@ After the first registration, set `ALLOW_REGISTRATION=false` and add further use
 - a second person at another bank, with unknown merchants
 - a statement with no account holder named
 
-The expected results are in `samples/ground_truth.json`. Upload them on the **Upload** page, or run the automated evaluation against the real model:
+The expected results are in `samples/ground_truth.json`. Create a case, then upload them on the **Upload** page (files or the whole `samples` folder), or run the automated evaluation against the real model:
 
 ```bash
 docker compose run --rm -v "$PWD/samples:/samples:ro" -v "$PWD/docs/evaluation:/out" backend \
@@ -136,6 +140,8 @@ docker compose run --rm -v "$PWD/backend:/app" -v "$PWD/samples:/samples:ro" bac
 |---|---|
 | `tests/test_units.py` | Crypto, masking, amount/date parsing, header mapping, balance chain, reconciliation, every parser including real Tesseract OCR, XXE blocking, the formula-injection guard and LLM output validation |
 | `tests/test_pipeline.py` | End to end through the HTTP API: every format, duplicates and overlap, person resolution, masked-account review, categorisation and the review threshold, manual verification surviving reclassification, transfers, dashboard totals checked against ground truth, currency separation, reports exporting all rows, chat, RBAC, workspace isolation, prompt injection and deletion |
+| `tests/test_cases.py` | Case management and isolation: identical statements in two cases stay independent (no shared rows, no cross-case matching, duplicate flags or cache reuse, no doubled dashboards), cross-case access returns 404, case deletion, in-case duplicate prevention, database-level cross-case link rejection, folder upload (subfolders, re-upload skips unchanged files, modified and new files processed, other case processed independently), case CRUD and roles |
+| `tests/test_migration_cases.py` | The case migration keeps all pre-existing data, in one "Existing data" case per workspace (upgrade, downgrade, upgrade) |
 | `tests/test_prompts.py` | Every prompt file against the meta-schema and the Pydantic contract, rendering, input rejection, schema enforcement and retry, Prompt Management API (edit, validate, test, activate, restore, RBAC, workspace isolation, audit), relationship validation (invented refs rejected, joint accounts, a missing holder), weak duplicates, subcategory pass, call statistics and the legacy engine |
 | `tests/test_llm_live.py` | **Real local model** (skipped unless `LIVE_LLM=1`): every prompt example, prompt injection, unknown merchants, a missing holder, exact amounts, no invented refs, off-topic questions |
 
@@ -165,4 +171,5 @@ Go to **AI settings**, pick any model installed in Ollama, and use **Test connec
 | [docs/04-ai-and-prompts.md](docs/04-ai-and-prompts.md) | Structured JSON prompts, Prompt Manager, Prompt Management UI, validation, safety rules |
 | [docs/05-checklists.md](docs/05-checklists.md) | Implementation and testing checklists, acceptance status, known limitations |
 | [docs/06-prompt-comparison-report.md](docs/06-prompt-comparison-report.md) | Test report: legacy text prompts vs structured JSON prompts on the same data and model |
+| [docs/07-case-management.md](docs/07-case-management.md) | Cases, folder upload, how case isolation is enforced, migration of existing data |
 | [db/schema.sql](db/schema.sql) | The generated PostgreSQL schema |

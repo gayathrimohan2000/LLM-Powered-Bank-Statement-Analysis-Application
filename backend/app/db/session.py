@@ -29,3 +29,7 @@ def session_scope() -> Iterator[Session]:
         raise
     finally:
         db.close()
+
+
+# Register the case-isolation session events (query criteria + case stamping on flush).
+import app.core.case_scope  # noqa: E402,F401

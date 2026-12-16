@@ -4,16 +4,20 @@ const api = axios.create({ baseURL: "/api", timeout: 900000 });
 
 let getState = () => ({});
 let onUnauthorized = () => {};
+let onCaseGone = () => {};
 
-export function bindStore(store, logoutAction) {
+export function bindStore(store, logoutAction, closeCaseAction) {
   getState = store.getState;
   onUnauthorized = () => store.dispatch(logoutAction());
+  onCaseGone = () => store.dispatch(closeCaseAction());
 }
 
 api.interceptors.request.use((config) => {
   const { auth } = getState();
   if (auth?.token) config.headers.Authorization = `Bearer ${auth.token}`;
   if (auth?.workspaceId) config.headers["X-Workspace-ID"] = auth.workspaceId;
+  const caseId = getState().case?.caseId;
+  if (caseId && !config.headers["X-Case-ID"]) config.headers["X-Case-ID"] = caseId;
   return config;
 });
 
@@ -21,6 +25,9 @@ api.interceptors.response.use(
   (r) => r,
   (error) => {
     if (error.response?.status === 401) onUnauthorized();
+    // the open case was deleted (or belongs to another workspace): leave it, the router sends the user to Cases
+    else if (error.response?.status === 404 && error.response?.data?.detail === "Case not found"
+      && error.config?.headers?.["X-Case-ID"] && !/^\/?cases/.test(error.config?.url || "")) onCaseGone();
     return Promise.reject(error);
   },
 );

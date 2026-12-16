@@ -25,7 +25,7 @@ for evaluation only.
 
 ## 2. Assumptions
 
-1. **Multi-tenancy.** A *workspace* is the isolation boundary. Each user belongs to one or more workspaces with a role (`owner`, `admin`, `analyst`, `reviewer`, `viewer`). Every API call selects its workspace with the `X-Workspace-ID` header.
+1. **Multi-tenancy.** A *workspace* is the isolation boundary. Each user belongs to one or more workspaces with a role (`owner`, `admin`, `analyst`, `reviewer`, `viewer`). Every API call selects its workspace with the `X-Workspace-ID` header. Inside a workspace, all statement data belongs to a *case* (`X-Case-ID`). Cases never share or merge data; see [07-case-management.md](07-case-management.md).
 2. **Banks are global reference data.** A bank (SBI, HDFC…) is not owned by a workspace. Everything holding customer data is workspace-scoped.
 3. **Logical statements.** One uploaded file can contain several logical statements, for example several Excel sheets or several account blocks in one JSON/XML file. Each one becomes a *segment*, staged and finalised independently.
 4. **Account identity.** Only an unmasked account number is an identifier. Its identity key is `HMAC-SHA256(FINGERPRINT_KEY, workspace_id ‖ normalised number)`. A masked number (`XXXX1234`) or a missing one never auto-matches. The segment stays in staging until a reviewer links it to an account or confirms a new one.
@@ -147,13 +147,19 @@ sequenceDiagram
 
 ## 6. Entity relationship diagram
 
+Every case-data table also carries `workspace_id` and `case_id`; composite foreign keys keep parent and child rows in the same case. The diagram shows the main ownership lines only.
+
 ```mermaid
 erDiagram
   users ||--o{ workspace_members : "member of"
   workspaces ||--o{ workspace_members : has
-  workspaces ||--o{ personal_information : owns
-  workspaces ||--o{ bank_accounts : owns
-  workspaces ||--o{ uploaded_files : owns
+  workspaces ||--o{ cases : has
+  cases ||--o{ personal_information : owns
+  cases ||--o{ bank_accounts : owns
+  cases ||--o{ uploaded_files : owns
+  cases ||--o{ upload_batches : "folder uploads"
+  upload_batches ||--o{ uploaded_files : ""
+  cases ||--o{ transactions : owns
   workspaces ||--o{ categories : owns
   workspaces ||--|| ai_model_settings : configures
   banks ||--o{ bank_accounts : "one-to-many"
@@ -173,10 +179,10 @@ erDiagram
   subcategories ||--o{ transaction_classifications : ""
   transactions ||--o| transfer_matches : "debit leg"
   transactions ||--o| transfer_matches : "credit leg"
-  workspaces ||--o{ manual_review_queue : ""
+  cases ||--o{ manual_review_queue : ""
   workspaces ||--o{ audit_logs : ""
-  workspaces ||--o{ category_suggestions : ""
-  workspaces ||--o{ classification_cache : ""
+  cases ||--o{ category_suggestions : ""
+  cases ||--o{ classification_cache : ""
 
   personal_information {
     uuid person_id PK

@@ -10,7 +10,8 @@ from app.db.base import Base
 config = context.config
 if config.config_file_name:
     fileConfig(config.config_file_name)
-config.set_main_option("sqlalchemy.url", get_settings().database_url.replace("%", "%%"))
+# Tests may point a single run at another database (config.attributes["database_url"]).
+config.set_main_option("sqlalchemy.url", (config.attributes.get("database_url") or get_settings().database_url).replace("%", "%%"))
 target_metadata = Base.metadata
 
 

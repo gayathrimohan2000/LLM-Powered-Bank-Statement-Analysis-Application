@@ -8,30 +8,43 @@ import api, { clean, errorText } from "../api/client";
 import { STATUS_COLOR, label } from "../utils/format";
 import { BRAND } from "../theme";
 
-/** GET with loading/error state; refetches when url/params change. */
+/** GET with loading/error state; refetches when url/params change, and when the open case or workspace changes
+ * (they travel as X-Case-ID / X-Workspace-ID headers, so the URL alone does not reveal a switch). */
 export function useApi(url, params, { enabled = true, interval = null, live = true } = {}) {
   const dataVersion = useSelector((s) => s.ui.dataVersion);
+  const caseId = useSelector((s) => s.case.caseId);
+  const workspaceId = useSelector((s) => s.auth.workspaceId);
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
   const key = JSON.stringify([url, params]);
+  const context = `${workspaceId}|${caseId}`;
   const alive = useRef(true);
+  const latest = useRef(0); // only the newest request may update state: a slow reply from the previous case is dropped
+  const shownContext = useRef(context);
+  if (shownContext.current !== context) {
+    // Another case/workspace: never show the previous one's data, not even for one render.
+    shownContext.current = context;
+    setData(null);
+    setError(null);
+  }
   const load = useCallback(async (silent = false) => {
     if (!enabled || !url) return;
+    const req = ++latest.current;
     if (!silent) setLoading(true);
     try {
       const r = await api.get(url, { params: clean(params) });
-      if (alive.current) {
+      if (alive.current && req === latest.current) {
         setData(r.data);
         setError(null);
       }
     } catch (e) {
-      if (alive.current) setError(errorText(e));
+      if (alive.current && req === latest.current) setError(errorText(e));
     } finally {
-      if (alive.current && !silent) setLoading(false);
+      if (alive.current && req === latest.current) setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, enabled]);
+  }, [key, enabled, context]);
   useEffect(() => {
     alive.current = true;
     load();

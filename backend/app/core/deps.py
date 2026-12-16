@@ -6,9 +6,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.case_scope import set_case_scope
 from app.core.security import decode_access_token
 from app.db.session import get_db
-from app.models import User, WorkspaceMember
+from app.models import Case, User, WorkspaceMember
 
 bearer = HTTPBearer(auto_error=False)
 
@@ -22,6 +23,7 @@ PERMISSIONS: dict[str, set[str]] = {
     "chat": {"owner", "admin", "analyst", "reviewer", "viewer"},
     "manage_categories": {"owner", "admin", "analyst"},
     "manage_settings": {"owner", "admin"},
+    "manage_cases": {"owner", "admin", "analyst"},
     "manage_prompts": {"owner", "admin"},
     "manage_users": {"owner", "admin"},
     "reveal_sensitive": {"owner", "admin"},
@@ -35,9 +37,15 @@ class WorkspaceContext:
     workspace_id: uuid.UUID
     role: str
     ip: str | None = None
+    case_id: uuid.UUID | None = None  # set only by the case dependency
 
     def can(self, permission: str) -> bool:
         return self.role in PERMISSIONS[permission]
+
+
+@dataclass
+class CaseContext(WorkspaceContext):
+    case: Case | None = None
 
 
 def get_current_user(creds: HTTPAuthorizationCredentials | None = Depends(bearer), db: Session = Depends(get_db)) -> User:
@@ -74,6 +82,33 @@ def get_workspace_context(
 
 def require(permission: str):
     def dependency(ctx: WorkspaceContext = Depends(get_workspace_context)) -> WorkspaceContext:
+        if not ctx.can(permission):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, f"Role '{ctx.role}' lacks permission '{permission}'")
+        return ctx
+    return dependency
+
+
+def get_case_context(
+    x_case_id: str = Header(..., alias="X-Case-ID", description="Case to operate in (every case-scoped endpoint)"),
+    ctx: WorkspaceContext = Depends(get_workspace_context),
+    db: Session = Depends(get_db),
+) -> CaseContext:
+    """Validates that the case exists in the caller's workspace, then binds the request's DB session to it:
+    from here on every query on case data is restricted to this case (app.core.case_scope)."""
+    try:
+        case_id = uuid.UUID(x_case_id)
+    except ValueError:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid X-Case-ID")
+    case = db.get(Case, case_id)
+    if case is None or case.workspace_id != ctx.workspace_id:
+        # 404 rather than 403 so a case of another workspace is not disclosed.
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Case not found")
+    set_case_scope(db, case_id)
+    return CaseContext(user=ctx.user, workspace_id=ctx.workspace_id, role=ctx.role, ip=ctx.ip, case_id=case_id, case=case)
+
+
+def require_case(permission: str):
+    def dependency(ctx: CaseContext = Depends(get_case_context)) -> CaseContext:
         if not ctx.can(permission):
             raise HTTPException(status.HTTP_403_FORBIDDEN, f"Role '{ctx.role}' lacks permission '{permission}'")
         return ctx

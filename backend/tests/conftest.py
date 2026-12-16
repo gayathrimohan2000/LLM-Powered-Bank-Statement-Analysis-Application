@@ -66,14 +66,26 @@ def db():
 
 
 class Api:
-    """Small helper bound to one user + workspace."""
+    """Small helper bound to one user + workspace + (optionally) one case."""
 
-    def __init__(self, client, token, workspace_id):
-        self.c, self.token, self.ws = client, token, workspace_id
+    def __init__(self, client, token, workspace_id, case_id=None):
+        self.c, self.token, self.ws, self.case = client, token, workspace_id, case_id
 
     @property
     def h(self):
-        return {"Authorization": f"Bearer {self.token}", "X-Workspace-ID": str(self.ws)}
+        h = {"Authorization": f"Bearer {self.token}", "X-Workspace-ID": str(self.ws)}
+        if self.case:
+            h["X-Case-ID"] = str(self.case)
+        return h
+
+    def new_case(self, name: str, description: str | None = None) -> str:
+        r = self.c.post("/api/cases", headers=self.h, json={"name": name, "description": description})
+        assert r.status_code == 201, r.text
+        return r.json()["case_id"]
+
+    def in_case(self, case_id) -> "Api":
+        """Same user and workspace, bound to another case."""
+        return Api(self.c, self.token, self.ws, case_id)
 
     def get(self, url, **kw):
         return self.c.get(f"/api{url}", headers=self.h, **kw)
@@ -100,13 +112,16 @@ class Api:
 _counter = {"n": 0}
 
 
-def new_api(client, name="user") -> Api:
+def new_api(client, name="user", with_case: bool = True) -> Api:
     _counter["n"] += 1
     r = client.post("/api/auth/register", json={"email": f"{name}{_counter['n']}@example.com", "full_name": name.title(),
                                                 "password": "correct-horse-battery", "workspace_name": f"{name} ws"})
     assert r.status_code == 201, r.text
     body = r.json()
-    return Api(client, body["access_token"], body["workspaces"][0]["workspace_id"])
+    api = Api(client, body["access_token"], body["workspaces"][0]["workspace_id"])
+    if with_case:
+        api.case = api.new_case(f"{name} case")
+    return api
 
 
 @pytest.fixture

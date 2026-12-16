@@ -10,8 +10,12 @@ from app.services.analytics import Scope
 
 
 def get_in_workspace(db: Session, model, pk, workspace_id):
+    """Loads a row of this workspace — and, for case data in a case-bound request, of this case — or 404."""
     obj = db.get(model, pk)
     if obj is None or getattr(obj, "workspace_id", None) != workspace_id:
+        raise HTTPException(404, f"{model.__name__} not found")
+    case_id = db.info.get("case_id")
+    if case_id is not None and hasattr(obj, "case_id") and obj.case_id != case_id:
         raise HTTPException(404, f"{model.__name__} not found")
     return obj
 

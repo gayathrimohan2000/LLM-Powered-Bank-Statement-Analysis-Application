@@ -64,7 +64,7 @@ def normalise(data) -> dict:
 
 def log_call(workspace_id, *, prompt_id: str, prompt_version: str, prompt_source: str, engine: str, model: str | None,
              model_version: str | None, status: str, error_code: str | None, attempts: int, duration_ms: int,
-             prompt_tokens: int, output_tokens: int, item_count: int | None) -> None:
+             prompt_tokens: int, output_tokens: int, item_count: int | None, case_id=None) -> None:
     """Written in its own short session so a caller's rollback never loses the record (and logging never breaks processing)."""
     if workspace_id is None:
         return
@@ -72,7 +72,7 @@ def log_call(workspace_id, *, prompt_id: str, prompt_version: str, prompt_source
         from app.db.session import SessionLocal
         from app.models import AICallLog
         with SessionLocal() as s:
-            s.add(AICallLog(workspace_id=workspace_id, prompt_id=prompt_id, prompt_version=prompt_version[:40],
+            s.add(AICallLog(workspace_id=workspace_id, case_id=case_id, prompt_id=prompt_id, prompt_version=prompt_version[:40],
                             prompt_source=prompt_source, engine=engine, model_name=model, model_version=model_version,
                             status=status, error_code=error_code, attempts=attempts, duration_ms=duration_ms,
                             prompt_tokens=prompt_tokens, output_tokens=output_tokens, item_count=item_count))
@@ -93,7 +93,8 @@ class BaseEngine:
 
     def _log(self, **kw) -> None:
         if self.log_calls:
-            log_call(self.workspace_id, engine=self.engine, model=self.llm.model, **kw)
+            case_id = self.db.info.get("case_id") if self.db is not None else None
+            log_call(self.workspace_id, engine=self.engine, model=self.llm.model, case_id=case_id, **kw)
 
     def _call(self, *, prompt_id: str, version: str, source: str, system: str, user: str, model_cls, item_count=None,
               format_schema=None, validator=None, temperature=None) -> PromptRun:

@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from app.core.crypto import account_last4, fingerprint, is_masked_account, normalize_account_number, normalize_pan
 from app.models import AccountHolder, Bank, BankAccount, ManualReviewItem, PersonalInformation
 from app.services.llm.client import LLMError
+from app.core.case_scope import current_case
 
 log = logging.getLogger(__name__)
 NAME_SIMILARITY = 80
@@ -46,9 +47,9 @@ def build_request(db: Session, ws, entities: dict) -> tuple[dict, dict] | None:
     this_account_id = None
     if number and not is_masked_account(number):
         this_account_id = db.scalar(select(BankAccount.account_id).where(
-            BankAccount.workspace_id == ws, BankAccount.account_fingerprint == fingerprint("account", ws, number)))
+            BankAccount.workspace_id == ws, BankAccount.case_id == current_case(db), BankAccount.account_fingerprint == fingerprint("account", ws, number)))
 
-    persons = list(db.scalars(select(PersonalInformation).where(PersonalInformation.workspace_id == ws,
+    persons = list(db.scalars(select(PersonalInformation).where(PersonalInformation.workspace_id == ws, PersonalInformation.case_id == current_case(db),
                                                                 PersonalInformation.normalized_name.is_not(None))))
     cand_persons = []
     for p in persons:
@@ -57,7 +58,7 @@ def build_request(db: Session, ws, entities: dict) -> tuple[dict, dict] | None:
             cand_persons.append(p)
     cand_persons = cand_persons[:10]
 
-    acc_q = select(BankAccount, Bank.bank_name).join(Bank, Bank.bank_id == BankAccount.bank_id).where(BankAccount.workspace_id == ws)
+    acc_q = select(BankAccount, Bank.bank_name).join(Bank, Bank.bank_id == BankAccount.bank_id).where(BankAccount.workspace_id == ws, BankAccount.case_id == current_case(db))
     bank_norm = _norm(info.get("bank_name"))
     cand_accounts = [(a, b) for a, b in db.execute(acc_q.limit(200))
                      if (last4 and a.account_last4 == last4) or (bank_norm and fuzz.token_set_ratio(_norm(b), bank_norm) >= 90)][:10]
@@ -212,7 +213,7 @@ def person_opinions(candidate_ids: list[str], index: int, suggestions: dict | No
 
 def enrich_person_reviews(db: Session, pm, ws) -> None:
     """Adds an AI opinion to open possible-duplicate-person reviews that have none (never merges anything)."""
-    items = list(db.scalars(select(ManualReviewItem).where(ManualReviewItem.workspace_id == ws, ManualReviewItem.status == "pending",
+    items = list(db.scalars(select(ManualReviewItem).where(ManualReviewItem.workspace_id == ws, ManualReviewItem.case_id == current_case(db), ManualReviewItem.status == "pending",
                                                            ManualReviewItem.review_type == "possible_duplicate_person",
                                                            ManualReviewItem.ai_result.is_(None))))
     for item in items:

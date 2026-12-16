@@ -16,6 +16,7 @@ from app.services import analytics
 from app.services.analytics import Scope, base_query
 from app.services.llm.client import LLMError
 from app.services.llm.schemas import QueryPlan
+from app.core.case_scope import current_case
 
 
 def money(v, cur) -> str:
@@ -31,9 +32,9 @@ def _best(query: str | None, choices: dict, cutoff: int = 70):
 
 def known_entities(db: Session, ws) -> dict:
     return {
-        "persons": [p for p in db.scalars(select(PersonalInformation.full_name).where(PersonalInformation.workspace_id == ws)) if p],
+        "persons": [p for p in db.scalars(select(PersonalInformation.full_name).where(PersonalInformation.workspace_id == ws, PersonalInformation.case_id == current_case(db))) if p],
         "banks": list(db.scalars(select(Bank.bank_name).join(BankAccount, BankAccount.bank_id == Bank.bank_id)
-                                 .where(BankAccount.workspace_id == ws).distinct())),
+                                 .where(BankAccount.workspace_id == ws, BankAccount.case_id == current_case(db)).distinct())),
         "categories": list(db.scalars(select(Category.category_name).where(Category.workspace_id == ws, Category.is_active.is_(True)))),
     }
 
@@ -44,19 +45,19 @@ def resolve_scope(db: Session, ws, plan: QueryPlan) -> tuple[Scope, list[str], b
     f = plan.filters
     s, notes, unresolved = Scope(), [], False
     if f.person_name:
-        persons = {p.full_name: p.person_id for p in db.scalars(select(PersonalInformation).where(PersonalInformation.workspace_id == ws)) if p.full_name}
+        persons = {p.full_name: p.person_id for p in db.scalars(select(PersonalInformation).where(PersonalInformation.workspace_id == ws, PersonalInformation.case_id == current_case(db))) if p.full_name}
         s.person_id = _best(f.person_name, persons)
         if not s.person_id:
             notes.append(f"No person matching '{f.person_name}'"); unresolved = True
     if f.bank_name:
-        banks = {b.bank_name: b.bank_id for b in db.scalars(select(Bank).join(BankAccount, BankAccount.bank_id == Bank.bank_id).where(BankAccount.workspace_id == ws))}
+        banks = {b.bank_name: b.bank_id for b in db.scalars(select(Bank).join(BankAccount, BankAccount.bank_id == Bank.bank_id).where(BankAccount.workspace_id == ws, BankAccount.case_id == current_case(db)))}
         s.bank_id = _best(f.bank_name, banks)
         if not s.bank_id:
             notes.append(f"No bank matching '{f.bank_name}'"); unresolved = True
     if f.account_hint:
         digits = re.sub(r"\D", "", f.account_hint)[-4:]
         if digits:
-            acc = db.scalar(select(BankAccount.account_id).where(BankAccount.workspace_id == ws, BankAccount.account_last4.endswith(digits)))
+            acc = db.scalar(select(BankAccount.account_id).where(BankAccount.workspace_id == ws, BankAccount.case_id == current_case(db), BankAccount.account_last4.endswith(digits)))
             s.account_id = acc
             if not acc:
                 notes.append(f"No account ending {digits}"); unresolved = True
@@ -141,7 +142,7 @@ def _month_bounds(d: date) -> tuple[date, date]:
 def data_period(db: Session, ws) -> tuple[date | None, date | None]:
     from app.models import Transaction
     return db.execute(select(func.min(Transaction.transaction_date), func.max(Transaction.transaction_date))
-                      .where(Transaction.workspace_id == ws)).one()
+                      .where(Transaction.workspace_id == ws, Transaction.case_id == current_case(db))).one()
 
 
 def repair_plan(db: Session, ws, question: str, plan: QueryPlan) -> tuple[QueryPlan, list[str]]:

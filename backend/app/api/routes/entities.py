@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.api.common import get_in_workspace, page_params, paginate
 from app.core.crypto import decrypt, encrypt, fingerprint, mask, mask_pan, normalize_pan
-from app.core.deps import WorkspaceContext, require
+from app.core.deps import WorkspaceContext, require_case
 from app.db.session import get_db
 from app.models import (
     AccountHolder, Bank, BankAccount, BankStatement, PersonalInformation, Transaction, UploadedFile,
@@ -47,7 +47,7 @@ def account_out(db: Session, a: BankAccount) -> AccountOut:
 
 @router.get("/persons", response_model=Page[PersonOut], tags=["Personal information, accounts & statements"])
 def list_persons(search: str | None = None, verification_status: str | None = None, pg=Depends(page_params),
-                 ctx: WorkspaceContext = Depends(require("view")), db: Session = Depends(get_db)):
+                 ctx: WorkspaceContext = Depends(require_case("view")), db: Session = Depends(get_db)):
     q = select(PersonalInformation).where(PersonalInformation.workspace_id == ctx.workspace_id)
     if search:
         q = q.where(or_(PersonalInformation.full_name.ilike(f"%{search}%"), PersonalInformation.email.ilike(f"%{search}%")))
@@ -58,12 +58,12 @@ def list_persons(search: str | None = None, verification_status: str | None = No
 
 
 @router.get("/persons/{person_id}", response_model=PersonOut)
-def get_person(person_id: uuid.UUID, ctx: WorkspaceContext = Depends(require("view")), db: Session = Depends(get_db)):
+def get_person(person_id: uuid.UUID, ctx: WorkspaceContext = Depends(require_case("view")), db: Session = Depends(get_db)):
     return person_out(db, get_in_workspace(db, PersonalInformation, person_id, ctx.workspace_id))
 
 
 @router.get("/persons/{person_id}/accounts", response_model=list[AccountOut])
-def person_accounts(person_id: uuid.UUID, ctx: WorkspaceContext = Depends(require("view")), db: Session = Depends(get_db)):
+def person_accounts(person_id: uuid.UUID, ctx: WorkspaceContext = Depends(require_case("view")), db: Session = Depends(get_db)):
     get_in_workspace(db, PersonalInformation, person_id, ctx.workspace_id)
     accs = db.scalars(select(BankAccount).join(AccountHolder, AccountHolder.account_id == BankAccount.account_id)
                       .where(AccountHolder.person_id == person_id, AccountHolder.verification_status != "rejected"))
@@ -71,7 +71,7 @@ def person_accounts(person_id: uuid.UUID, ctx: WorkspaceContext = Depends(requir
 
 
 @router.patch("/persons/{person_id}", response_model=PersonOut, summary="Correct personal details (marks the record verified)")
-def update_person(person_id: uuid.UUID, body: PersonUpdate, ctx: WorkspaceContext = Depends(require("review")), db: Session = Depends(get_db)):
+def update_person(person_id: uuid.UUID, body: PersonUpdate, ctx: WorkspaceContext = Depends(require_case("review")), db: Session = Depends(get_db)):
     p = get_in_workspace(db, PersonalInformation, person_id, ctx.workspace_id)
     fields = ["full_name", "date_of_birth", "address", "email", "mobile_number", "verification_status"]
     before = audit.snapshot(p, fields)
@@ -99,7 +99,7 @@ def update_person(person_id: uuid.UUID, body: PersonUpdate, ctx: WorkspaceContex
 
 
 @router.post("/persons/{person_id}/reveal", summary="Reveal the full PAN (admin only, audited)")
-def reveal_person(person_id: uuid.UUID, ctx: WorkspaceContext = Depends(require("reveal_sensitive")), db: Session = Depends(get_db)):
+def reveal_person(person_id: uuid.UUID, ctx: WorkspaceContext = Depends(require_case("reveal_sensitive")), db: Session = Depends(get_db)):
     p = get_in_workspace(db, PersonalInformation, person_id, ctx.workspace_id)
     audit.log_ctx(db, ctx, "person.reveal_pan", entity_type="person", entity_id=person_id)
     db.commit()
@@ -109,7 +109,7 @@ def reveal_person(person_id: uuid.UUID, ctx: WorkspaceContext = Depends(require(
 # ------------------------------------------------------------------ banks / accounts
 
 @router.get("/banks")
-def list_banks(ctx: WorkspaceContext = Depends(require("view")), db: Session = Depends(get_db)):
+def list_banks(ctx: WorkspaceContext = Depends(require_case("view")), db: Session = Depends(get_db)):
     rows = db.execute(select(Bank, func.count(BankAccount.account_id)).join(BankAccount, BankAccount.bank_id == Bank.bank_id)
                       .where(BankAccount.workspace_id == ctx.workspace_id).group_by(Bank.bank_id).order_by(Bank.bank_name))
     return [{"bank_id": b.bank_id, "bank_name": b.bank_name, "bank_code": b.bank_code, "account_count": n} for b, n in rows]
@@ -117,7 +117,7 @@ def list_banks(ctx: WorkspaceContext = Depends(require("view")), db: Session = D
 
 @router.get("/accounts", response_model=Page[AccountOut])
 def list_accounts(bank_id: uuid.UUID | None = None, person_id: uuid.UUID | None = None, verification_status: str | None = None,
-                  pg=Depends(page_params), ctx: WorkspaceContext = Depends(require("view")), db: Session = Depends(get_db)):
+                  pg=Depends(page_params), ctx: WorkspaceContext = Depends(require_case("view")), db: Session = Depends(get_db)):
     q = select(BankAccount).where(BankAccount.workspace_id == ctx.workspace_id)
     if bank_id:
         q = q.where(BankAccount.bank_id == bank_id)
@@ -130,12 +130,12 @@ def list_accounts(bank_id: uuid.UUID | None = None, person_id: uuid.UUID | None 
 
 
 @router.get("/accounts/{account_id}", response_model=AccountOut)
-def get_account(account_id: uuid.UUID, ctx: WorkspaceContext = Depends(require("view")), db: Session = Depends(get_db)):
+def get_account(account_id: uuid.UUID, ctx: WorkspaceContext = Depends(require_case("view")), db: Session = Depends(get_db)):
     return account_out(db, get_in_workspace(db, BankAccount, account_id, ctx.workspace_id))
 
 
 @router.patch("/accounts/{account_id}", response_model=AccountOut)
-def update_account(account_id: uuid.UUID, body: AccountUpdate, ctx: WorkspaceContext = Depends(require("review")), db: Session = Depends(get_db)):
+def update_account(account_id: uuid.UUID, body: AccountUpdate, ctx: WorkspaceContext = Depends(require_case("review")), db: Session = Depends(get_db)):
     a = get_in_workspace(db, BankAccount, account_id, ctx.workspace_id)
     fields = ["account_type", "branch_name", "customer_id", "currency", "verification_status"]
     before = audit.snapshot(a, fields)
@@ -147,7 +147,7 @@ def update_account(account_id: uuid.UUID, body: AccountUpdate, ctx: WorkspaceCon
 
 
 @router.post("/accounts/{account_id}/holders", response_model=AccountOut, summary="Link a (joint) holder to an account")
-def add_holder(account_id: uuid.UUID, body: HolderCreate, ctx: WorkspaceContext = Depends(require("review")), db: Session = Depends(get_db)):
+def add_holder(account_id: uuid.UUID, body: HolderCreate, ctx: WorkspaceContext = Depends(require_case("review")), db: Session = Depends(get_db)):
     a = get_in_workspace(db, BankAccount, account_id, ctx.workspace_id)
     p = get_in_workspace(db, PersonalInformation, body.person_id, ctx.workspace_id)
     h = link_holder(db, ctx.workspace_id, p, a, body.ownership_type, "verified")
@@ -158,7 +158,7 @@ def add_holder(account_id: uuid.UUID, body: HolderCreate, ctx: WorkspaceContext 
 
 
 @router.delete("/accounts/{account_id}/holders/{holder_id}", response_model=AccountOut)
-def remove_holder(account_id: uuid.UUID, holder_id: uuid.UUID, ctx: WorkspaceContext = Depends(require("review")), db: Session = Depends(get_db)):
+def remove_holder(account_id: uuid.UUID, holder_id: uuid.UUID, ctx: WorkspaceContext = Depends(require_case("review")), db: Session = Depends(get_db)):
     a = get_in_workspace(db, BankAccount, account_id, ctx.workspace_id)
     h = db.get(AccountHolder, holder_id)
     if not h or h.account_id != a.account_id:
@@ -170,7 +170,7 @@ def remove_holder(account_id: uuid.UUID, holder_id: uuid.UUID, ctx: WorkspaceCon
 
 
 @router.post("/accounts/{account_id}/reveal", summary="Reveal the full account number (admin only, audited)")
-def reveal_account(account_id: uuid.UUID, ctx: WorkspaceContext = Depends(require("reveal_sensitive")), db: Session = Depends(get_db)):
+def reveal_account(account_id: uuid.UUID, ctx: WorkspaceContext = Depends(require_case("reveal_sensitive")), db: Session = Depends(get_db)):
     a = get_in_workspace(db, BankAccount, account_id, ctx.workspace_id)
     audit.log_ctx(db, ctx, "account.reveal_number", entity_type="account", entity_id=account_id)
     db.commit()
@@ -194,7 +194,7 @@ def _statement_out(row) -> StatementOut:
 
 @router.get("/statements", response_model=Page[StatementOut])
 def list_statements(account_id: uuid.UUID | None = None, file_id: uuid.UUID | None = None, bank_id: uuid.UUID | None = None,
-                    pg=Depends(page_params), ctx: WorkspaceContext = Depends(require("view")), db: Session = Depends(get_db)):
+                    pg=Depends(page_params), ctx: WorkspaceContext = Depends(require_case("view")), db: Session = Depends(get_db)):
     q = _statement_query(ctx.workspace_id)
     if bank_id:
         q = q.where(BankStatement.account_id.in_(select(BankAccount.account_id).where(
@@ -210,7 +210,7 @@ def list_statements(account_id: uuid.UUID | None = None, file_id: uuid.UUID | No
 
 
 @router.get("/statements/{statement_id}", response_model=StatementOut)
-def get_statement(statement_id: uuid.UUID, ctx: WorkspaceContext = Depends(require("view")), db: Session = Depends(get_db)):
+def get_statement(statement_id: uuid.UUID, ctx: WorkspaceContext = Depends(require_case("view")), db: Session = Depends(get_db)):
     row = db.execute(_statement_query(ctx.workspace_id).where(BankStatement.statement_id == statement_id)).first()
     if not row:
         raise HTTPException(404, "Statement not found")

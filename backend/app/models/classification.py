@@ -16,6 +16,10 @@ from app.models.enums import CATEGORY_TYPES, CLASSIFICATION_STATUS, DIRECTIONS, 
 WS_FK = "workspaces.workspace_id"
 
 
+def case_fk(name: str):
+    return ForeignKeyConstraint(["case_id", "workspace_id"], ["cases.case_id", "cases.workspace_id"], ondelete="CASCADE", name=name)
+
+
 class Category(Base):
     __tablename__ = "categories"
     category_id: Mapped[uuid.UUID] = uuid_pk()
@@ -52,6 +56,7 @@ class TransactionClassification(Base):
     __tablename__ = "transaction_classifications"
     classification_id: Mapped[uuid.UUID] = uuid_pk()
     workspace_id: Mapped[uuid.UUID] = uuid_fk(WS_FK, ondelete="CASCADE")
+    case_id: Mapped[uuid.UUID] = uuid_col(index=True)
     transaction_id: Mapped[uuid.UUID] = uuid_col(index=True)
     category_id: Mapped[uuid.UUID] = uuid_col(index=True)
     subcategory_id: Mapped[uuid.UUID | None] = uuid_col(nullable=True, index=True)
@@ -70,6 +75,9 @@ class TransactionClassification(Base):
     __table_args__ = (
         ForeignKeyConstraint(["transaction_id", "workspace_id"], ["transactions.transaction_id", "transactions.workspace_id"],
                              ondelete="CASCADE", name="fk_cls_txn_ws"),
+        case_fk("fk_cls_case_ws"),
+        ForeignKeyConstraint(["transaction_id", "case_id"], ["transactions.transaction_id", "transactions.case_id"],
+                             ondelete="CASCADE", name="fk_cls_txn_case"),
         ForeignKeyConstraint(["category_id", "workspace_id"], ["categories.category_id", "categories.workspace_id"],
                              name="fk_cls_category_ws"),
         # Subcategory must belong to the chosen category (skipped when subcategory_id is NULL).
@@ -79,6 +87,7 @@ class TransactionClassification(Base):
         CheckConstraint(ck_in("classification_status", CLASSIFICATION_STATUS), name="classification_status"),
         Index("uq_cls_current", "transaction_id", unique=True, postgresql_where=text("is_current")),
         Index("ix_cls_ws_current", "workspace_id", "category_id", postgresql_where=text("is_current")),
+        Index("ix_cls_case_current", "case_id", "category_id", postgresql_where=text("is_current")),
     )
 
 
@@ -86,6 +95,7 @@ class CategorySuggestion(Base):
     __tablename__ = "category_suggestions"
     suggestion_id: Mapped[uuid.UUID] = uuid_pk()
     workspace_id: Mapped[uuid.UUID] = uuid_fk(WS_FK, ondelete="CASCADE")
+    case_id: Mapped[uuid.UUID] = uuid_col(index=True)
     suggested_category: Mapped[str] = mapped_column(String(100), nullable=False)
     suggested_subcategory: Mapped[str | None] = mapped_column(String(100))
     category_type: Mapped[str | None] = mapped_column(String(30))
@@ -101,7 +111,8 @@ class CategorySuggestion(Base):
     created_at: Mapped[datetime] = created_ts()
     __table_args__ = (
         CheckConstraint(ck_in("status", SUGGESTION_STATUS), name="status"),
-        Index("uq_suggestion_pending", "workspace_id", text("lower(suggested_category)"),
+        case_fk("fk_suggestion_case_ws"),
+        Index("uq_suggestion_pending", "case_id", text("lower(suggested_category)"),
               text("lower(coalesce(suggested_subcategory, ''))"), unique=True, postgresql_where=text("status = 'pending'")),
     )
 
@@ -111,6 +122,7 @@ class ClassificationCache(Base):
     __tablename__ = "classification_cache"
     cache_id: Mapped[uuid.UUID] = uuid_pk()
     workspace_id: Mapped[uuid.UUID] = uuid_fk(WS_FK, ondelete="CASCADE")
+    case_id: Mapped[uuid.UUID] = uuid_col(index=True)
     cache_key: Mapped[str] = mapped_column(String(128), nullable=False)
     transaction_type: Mapped[str] = mapped_column(String(20), nullable=False)
     category_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("categories.category_id", ondelete="CASCADE"), nullable=False)
@@ -123,6 +135,7 @@ class ClassificationCache(Base):
     created_at: Mapped[datetime] = created_ts()
     updated_at: Mapped[datetime] = updated_ts()
     __table_args__ = (
-        UniqueConstraint("workspace_id", "cache_key", name="uq_cache_ws_key"),
+        UniqueConstraint("case_id", "cache_key", name="uq_cache_case_key"),
+        case_fk("fk_cache_case_ws"),
         CheckConstraint(ck_in("source", ("ai_validated", "manual")), name="source"),
     )

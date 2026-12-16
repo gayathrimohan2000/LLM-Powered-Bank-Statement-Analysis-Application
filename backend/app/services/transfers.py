@@ -13,6 +13,7 @@ from decimal import Decimal
 from sqlalchemy import and_, func, select, text
 from sqlalchemy.orm import Session, aliased
 
+from app.core.case_scope import current_case
 from app.core.crypto import redact_for_llm
 from app.models import AccountHolder, BankAccount, Transaction, TransferMatch
 from app.services.classification import ai_settings
@@ -25,13 +26,15 @@ WINDOW_DAYS = 3
 
 
 def candidate_pairs(db: Session, ws, limit: int = 500) -> list[dict]:
+    # Raw SQL is outside the session case scope: every table is filtered on the case explicitly.
+    case = current_case(db)
     sql = text("""
     WITH owners AS (
         SELECT account_id, person_id FROM account_holders
-        WHERE workspace_id = :ws AND verification_status IN ('verified','auto_verified')
+        WHERE workspace_id = :ws AND case_id = :case AND verification_status IN ('verified','auto_verified')
     ), active AS (
-        SELECT debit_transaction_id AS tid FROM transfer_matches WHERE workspace_id = :ws AND verification_status <> 'rejected'
-        UNION SELECT credit_transaction_id FROM transfer_matches WHERE workspace_id = :ws AND verification_status <> 'rejected'
+        SELECT debit_transaction_id AS tid FROM transfer_matches WHERE case_id = :case AND verification_status <> 'rejected'
+        UNION SELECT credit_transaction_id FROM transfer_matches WHERE case_id = :case AND verification_status <> 'rejected'
     )
     SELECT d.transaction_id AS d_id, c.transaction_id AS c_id, d.debit_amount AS amount,
            d.transaction_date AS d_date, c.transaction_date AS c_date, d.description AS d_desc, c.description AS c_desc,
@@ -39,13 +42,13 @@ def candidate_pairs(db: Session, ws, limit: int = 500) -> list[dict]:
            da.account_last4 AS d_last4, ca.account_last4 AS c_last4,
            abs(d.transaction_date - c.transaction_date) AS gap
     FROM transactions d
-    JOIN transactions c ON c.workspace_id = d.workspace_id AND c.transaction_type = 'credit'
+    JOIN transactions c ON c.case_id = d.case_id AND c.transaction_type = 'credit'
          AND c.account_id <> d.account_id AND c.credit_amount = d.debit_amount
          AND coalesce(c.currency,'') = coalesce(d.currency,'')
          AND abs(c.transaction_date - d.transaction_date) <= :window
     JOIN bank_accounts da ON da.account_id = d.account_id
     JOIN bank_accounts ca ON ca.account_id = c.account_id
-    WHERE d.workspace_id = :ws AND d.transaction_type = 'debit' AND d.debit_amount > 0
+    WHERE d.workspace_id = :ws AND d.case_id = :case AND d.transaction_type = 'debit' AND d.debit_amount > 0
       AND EXISTS (SELECT 1 FROM owners o1 JOIN owners o2 ON o1.person_id = o2.person_id
                   WHERE o1.account_id = d.account_id AND o2.account_id = c.account_id)
       AND d.transaction_id NOT IN (SELECT tid FROM active) AND c.transaction_id NOT IN (SELECT tid FROM active)
@@ -54,7 +57,7 @@ def candidate_pairs(db: Session, ws, limit: int = 500) -> list[dict]:
     ORDER BY gap, d.transaction_date
     LIMIT :limit
     """)
-    rows = db.execute(sql, {"ws": ws, "window": WINDOW_DAYS, "limit": limit}).mappings().all()
+    rows = db.execute(sql, {"ws": ws, "case": case, "window": WINDOW_DAYS, "limit": limit}).mappings().all()
     out = []
     for r in rows:
         ref_match = bool(r["d_ref"] and r["c_ref"] and re.sub(r"\W", "", r["d_ref"]).upper() == re.sub(r"\W", "", r["c_ref"]).upper())
@@ -100,7 +103,7 @@ def detect_transfers(db: Session, pm, ws) -> dict:
                 continue
             reason = (f"[{res.tag}] {j.reason}" if j else "LLM judgement unavailable") + \
                 f" | evidence: ref_match={p['ref_match']}, mentions_account={p['mentions_other_account']}, days_apart={p['gap']}"
-            m = TransferMatch(workspace_id=ws, debit_transaction_id=p["d_id"], credit_transaction_id=p["c_id"],
+            m = TransferMatch(workspace_id=ws, case_id=current_case(db), debit_transaction_id=p["d_id"], credit_transaction_id=p["c_id"],
                               matching_amount=p["amount"], matching_reason=reason[:2000],
                               confidence_score=Decimal(str(round(j.confidence, 4))) if j else None, verification_status=status)
             db.add(m)

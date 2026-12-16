@@ -1,16 +1,24 @@
 import logging
 import uuid
 
+from app.core.case_scope import current_case
 from app.db.session import SessionLocal
-from app.models import ProcessingJob
+from app.models import ProcessingJob, UploadedFile
 from app.services import pipeline
 from app.workers.celery_app import celery_app
 
 log = logging.getLogger(__name__)
 
 
-def create_job(db, workspace_id, job_type: str, file_id=None, statement_id=None) -> ProcessingJob:
-    job = ProcessingJob(workspace_id=workspace_id, file_id=file_id, statement_id=statement_id, job_type=job_type, job_status="queued")
+def create_job(db, workspace_id, job_type: str, file_id=None, statement_id=None, case_id=None) -> ProcessingJob:
+    """Every job belongs to exactly one case: the given one, else its file's, else the session's case."""
+    if case_id is None and file_id is not None:
+        f = db.get(UploadedFile, file_id)
+        case_id = f.case_id if f is not None else None
+    if case_id is None:
+        case_id = current_case(db)
+    job = ProcessingJob(workspace_id=workspace_id, case_id=case_id, file_id=file_id, statement_id=statement_id, job_type=job_type,
+                        job_status="queued")
     db.add(job)
     db.flush()
     return job
@@ -28,7 +36,7 @@ def process_file(job_id: str) -> None:
         statements = pipeline.run_extraction(db, uuid.UUID(job_id))
         job = db.get(ProcessingJob, uuid.UUID(job_id))
         if statements:
-            cjob = create_job(db, job.workspace_id, "classification", file_id=job.file_id)
+            cjob = create_job(db, job.workspace_id, "classification", file_id=job.file_id, case_id=job.case_id)
             db.commit()
             enqueue(cjob)
             db.commit()

@@ -106,7 +106,7 @@ export default function Accounts() {
     { bank_id: scope.bank_id || undefined, account_id: scope.account_id || undefined, person_id: personId || undefined });
   const dispatch = useDispatch();
   const navigate = useNavigate();
-  const toDashboard = (a) => { dispatch(setScope({ view: "account", bank_id: a.bank_id, account_id: a.account_id })); navigate("/"); };
+  const toDashboard = (a) => { dispatch(setScope({ view: "account", bank_id: a.bank_id, account_id: a.account_id })); navigate("/dashboard"); };
   return (
     <>
       <PageHeader icon={<PageIcon />} title="Bank accounts"

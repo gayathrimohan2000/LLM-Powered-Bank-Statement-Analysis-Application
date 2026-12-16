@@ -1,7 +1,10 @@
 """Finalisation of a staged segment: entity resolution + persistence in ONE database transaction.
 
+All matching happens inside ONE case (staging.case_id): people, accounts and transactions of other cases are
+never consulted, so the same customer, PAN, account or statement can exist independently in several cases.
+
 Identity rules (never based on LLM opinion alone):
-  * account  — keyed HMAC fingerprint of the full, unmasked account number (per workspace).
+  * account  — keyed HMAC fingerprint of the full, unmasked account number (unique per case).
                Masked / missing numbers never auto-match → account_verification review.
   * person   — PAN fingerprint, or same normalised name already holding this account,
                or same normalised name + same date of birth. Name-only similarity → separate
@@ -21,6 +24,7 @@ from rapidfuzz import fuzz
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
+from app.core.case_scope import CaseScopeViolation, current_case, set_case_scope
 from app.core.crypto import (
     account_last4, decrypt, encrypt, fingerprint, global_hash, is_masked_account, mask, mask_pan,
     normalize_account_number, normalize_pan,
@@ -68,9 +72,10 @@ def normalize_bank_name(name: str) -> str:
     return " ".join(toks)
 
 
-def lock_workspace(db: Session, workspace_id) -> None:
-    """Serialise finalisation per workspace so concurrent files cannot create duplicate entities."""
-    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"finalize:{workspace_id}"})
+def lock_case(db: Session, case_id) -> None:
+    """Serialise finalisation per case so concurrent files of one case cannot create duplicate entities
+    (different cases never share entities, so they finalise in parallel)."""
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"finalize:{case_id}"})
 
 
 def staging_entities(staging: ExtractionStaging) -> dict:
@@ -101,7 +106,8 @@ def get_or_create_bank(db: Session, name: str, ifsc: str | None) -> Bank:
 
 
 def _account_candidates(db: Session, ws, bank_id, last4) -> list[dict]:
-    q = select(BankAccount, Bank.bank_name).join(Bank, Bank.bank_id == BankAccount.bank_id).where(BankAccount.workspace_id == ws)
+    q = select(BankAccount, Bank.bank_name).join(Bank, Bank.bank_id == BankAccount.bank_id).where(
+        BankAccount.workspace_id == ws, BankAccount.case_id == current_case(db))
     if last4:
         q = q.where(BankAccount.account_last4 == last4)
     if bank_id:
@@ -117,12 +123,13 @@ def _fill(obj, values: dict) -> None:
 
 
 def resolve_account(db: Session, ws, info: dict, resolution: dict | None) -> tuple[BankAccount, bool]:
+    case = current_case(db)
     resolution = resolution or {}
     if resolution.get("action") == "link_existing":
-        acc = db.scalar(select(BankAccount).where(BankAccount.workspace_id == ws,
+        acc = db.scalar(select(BankAccount).where(BankAccount.workspace_id == ws, BankAccount.case_id == case,
                                                   BankAccount.account_id == uuid.UUID(str(resolution["account_id"]))))
         if not acc:
-            raise ValueError("Selected account does not exist in this workspace")
+            raise ValueError("Selected account does not exist in this case")
         return acc, False
 
     bank_name = resolution.get("bank_name") or info.get("bank_name")
@@ -139,18 +146,19 @@ def resolve_account(db: Session, ws, info: dict, resolution: dict | None) -> tup
 
     if number and not masked:
         fp = fingerprint("account", ws, number)
-        acc = db.scalar(select(BankAccount).where(BankAccount.workspace_id == ws, BankAccount.account_fingerprint == fp))
+        acc = db.scalar(select(BankAccount).where(BankAccount.workspace_id == ws, BankAccount.case_id == case,
+                                                  BankAccount.account_fingerprint == fp))
         if acc:
             _fill(acc, extra)
             return acc, False
-        acc = BankAccount(workspace_id=ws, bank_id=bank.bank_id, account_number=encrypt(number), account_fingerprint=fp,
+        acc = BankAccount(workspace_id=ws, case_id=case, bank_id=bank.bank_id, account_number=encrypt(number), account_fingerprint=fp,
                           account_last4=last4, is_masked=False, verification_status="auto_verified", **extra)
         db.add(acc)
         db.flush()
         return acc, True
 
     if resolution.get("action") == "create_new":
-        acc = BankAccount(workspace_id=ws, bank_id=bank.bank_id, account_number=encrypt(number) if number else None,
+        acc = BankAccount(workspace_id=ws, case_id=case, bank_id=bank.bank_id, account_number=encrypt(number) if number else None,
                           account_fingerprint=None, account_last4=last4, is_masked=True, verification_status="verified", **extra)
         db.add(acc)
         db.flush()
@@ -165,7 +173,8 @@ def resolve_account(db: Session, ws, info: dict, resolution: dict | None) -> tup
 # ------------------------------------------------------------------ persons
 
 def resolve_person(db: Session, ws, holder: dict, account: BankAccount) -> tuple[PersonalInformation, bool, str]:
-    """Returns (person, created, match_reason)."""
+    """Returns (person, created, match_reason). Only people of the account's case are candidates."""
+    case = account.case_id
     pan = normalize_pan(holder.get("pan_number"))
     norm = normalize_name(holder.get("full_name"))
     dob = date.fromisoformat(holder["date_of_birth"]) if holder.get("date_of_birth") else None
@@ -173,14 +182,15 @@ def resolve_person(db: Session, ws, holder: dict, account: BankAccount) -> tuple
             "address": holder.get("address"), "email": holder.get("email"), "mobile_number": holder.get("mobile_number")}
     if pan:
         pfp = fingerprint("pan", ws, pan)
-        p = db.scalar(select(PersonalInformation).where(PersonalInformation.workspace_id == ws, PersonalInformation.pan_fingerprint == pfp))
+        p = db.scalar(select(PersonalInformation).where(PersonalInformation.workspace_id == ws, PersonalInformation.case_id == case,
+                                                        PersonalInformation.pan_fingerprint == pfp))
         if p:
             if p.verification_status != "verified":
                 _fill(p, fill)
             return p, False, "pan"
     if norm:
         p = db.scalar(select(PersonalInformation).join(AccountHolder, AccountHolder.person_id == PersonalInformation.person_id).where(
-            PersonalInformation.workspace_id == ws, AccountHolder.account_id == account.account_id,
+            PersonalInformation.workspace_id == ws, PersonalInformation.case_id == case, AccountHolder.account_id == account.account_id,
             PersonalInformation.normalized_name == norm, AccountHolder.verification_status != "rejected"))
         if p and not (pan and p.pan_fingerprint and p.pan_fingerprint != fingerprint("pan", ws, pan)):
             if pan and not p.pan_fingerprint:
@@ -189,14 +199,14 @@ def resolve_person(db: Session, ws, holder: dict, account: BankAccount) -> tuple
                 _fill(p, fill)
             return p, False, "same_account_same_name"
         if dob:
-            p = db.scalar(select(PersonalInformation).where(PersonalInformation.workspace_id == ws,
+            p = db.scalar(select(PersonalInformation).where(PersonalInformation.workspace_id == ws, PersonalInformation.case_id == case,
                                                             PersonalInformation.normalized_name == norm,
                                                             PersonalInformation.date_of_birth == dob))
             if p and not (pan and p.pan_fingerprint and p.pan_fingerprint != fingerprint("pan", ws, pan)):
                 if p.verification_status != "verified":
                     _fill(p, fill)
                 return p, False, "name_and_dob"
-    p = PersonalInformation(workspace_id=ws, pan_number=encrypt(pan), pan_fingerprint=fingerprint("pan", ws, pan) if pan else None,
+    p = PersonalInformation(workspace_id=ws, case_id=case, pan_number=encrypt(pan), pan_fingerprint=fingerprint("pan", ws, pan) if pan else None,
                             verification_status="auto_verified" if pan else "pending_review", **fill)
     db.add(p)
     db.flush()
@@ -207,18 +217,21 @@ def similar_people(db: Session, ws, person: PersonalInformation, threshold: int 
     if not person.normalized_name:
         return []
     others = db.scalars(select(PersonalInformation).where(PersonalInformation.workspace_id == ws,
+                                                          PersonalInformation.case_id == person.case_id,
                                                           PersonalInformation.person_id != person.person_id,
                                                           PersonalInformation.normalized_name.is_not(None)))
     return [o for o in others if fuzz.token_sort_ratio(o.normalized_name, person.normalized_name) >= threshold]
 
 
 def link_holder(db: Session, ws, person: PersonalInformation, account: BankAccount, ownership: str, status: str) -> AccountHolder:
+    if person.case_id != account.case_id:
+        raise CaseScopeViolation("A person can only hold an account of the same case")
     h = db.scalar(select(AccountHolder).where(AccountHolder.person_id == person.person_id, AccountHolder.account_id == account.account_id))
     if h:
         if h.ownership_type != ownership and ownership == "joint":
             h.ownership_type = "joint"
         return h
-    h = AccountHolder(workspace_id=ws, person_id=person.person_id, account_id=account.account_id, ownership_type=ownership,
+    h = AccountHolder(workspace_id=ws, case_id=account.case_id, person_id=person.person_id, account_id=account.account_id, ownership_type=ownership,
                       verification_status=status)
     db.add(h)
     db.flush()
@@ -299,7 +312,7 @@ def ingest_transactions(db: Session, ws, account: BankAccount, statement: BankSt
             used.add(match.transaction_id)
             if not db.scalar(select(TransactionSource.source_id).where(TransactionSource.transaction_id == match.transaction_id,
                                                                        TransactionSource.statement_id == statement.statement_id)):
-                db.add(TransactionSource(transaction_id=match.transaction_id, statement_id=statement.statement_id,
+                db.add(TransactionSource(case_id=account.case_id, transaction_id=match.transaction_id, statement_id=statement.statement_id,
                                          source_row_number=t.get("row_number"), source_page_number=t.get("page_number"),
                                          match_type=mtype, original_record=record))
             dup += 1
@@ -312,7 +325,7 @@ def ingest_transactions(db: Session, ws, account: BankAccount, statement: BankSt
         while fp in all_fps:  # pathological collision: keep both records
             fp = global_hash("txn-collision", fp)
         all_fps.add(fp)
-        txn = Transaction(workspace_id=ws, account_id=account.account_id, statement_id=statement.statement_id,
+        txn = Transaction(workspace_id=ws, case_id=account.case_id, account_id=account.account_id, statement_id=statement.statement_id,
                           transaction_date=date.fromisoformat(t["transaction_date"]),
                           value_date=date.fromisoformat(t["value_date"]) if t.get("value_date") else None,
                           description=t["description"], debit_amount=amount if ttype == "debit" else None,
@@ -321,7 +334,7 @@ def ingest_transactions(db: Session, ws, account: BankAccount, statement: BankSt
                           transaction_type=ttype, transaction_fingerprint=fp, source_order=t.get("source_order"))
         db.add(txn)
         db.flush()
-        db.add(TransactionSource(transaction_id=txn.transaction_id, statement_id=statement.statement_id,
+        db.add(TransactionSource(case_id=account.case_id, transaction_id=txn.transaction_id, statement_id=statement.statement_id,
                                  source_row_number=t.get("row_number"), source_page_number=t.get("page_number"),
                                  match_type="original", original_record=record))
         new += 1
@@ -333,7 +346,12 @@ def ingest_transactions(db: Session, ws, account: BankAccount, statement: BankSt
 
 def finalize_segment(db: Session, staging: ExtractionStaging, resolution: dict | None = None) -> FinalizeOutcome:
     ws = staging.workspace_id
-    lock_workspace(db, ws)
+    scope = current_case(db, required=False)
+    if scope is None:
+        set_case_scope(db, staging.case_id)
+    elif scope != staging.case_id:
+        raise CaseScopeViolation("Statement staged in another case than the one being processed")
+    lock_case(db, staging.case_id)
     existing = db.scalar(select(BankStatement).where(BankStatement.file_id == staging.file_id,
                                                      BankStatement.segment_index == staging.segment_index))
     if existing:  # idempotent re-run
@@ -351,7 +369,7 @@ def finalize_segment(db: Session, staging: ExtractionStaging, resolution: dict |
         currency = info["currency"]
 
     statement = BankStatement(
-        workspace_id=ws, account_id=account.account_id, file_id=staging.file_id, segment_index=staging.segment_index,
+        workspace_id=ws, case_id=staging.case_id, account_id=account.account_id, file_id=staging.file_id, segment_index=staging.segment_index,
         segment_label=staging.segment_label,
         statement_date=date.fromisoformat(si["statement_date"]) if si.get("statement_date") else None,
         start_date=date.fromisoformat(si["start_date"]) if si.get("start_date") else None,
