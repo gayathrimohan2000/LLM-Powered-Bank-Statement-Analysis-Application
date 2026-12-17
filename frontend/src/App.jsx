@@ -1,25 +1,27 @@
-import { useMemo } from "react";
+import { lazy, Suspense, useMemo } from "react";
 import { Navigate, Outlet, Route, Routes } from "react-router-dom";
 import { CssBaseline, ThemeProvider } from "@mui/material";
 import { useSelector } from "react-redux";
 import { makeTheme } from "./theme";
 import Layout from "./components/Layout";
+import { Loading } from "./components/common";
+import ErrorBoundary from "./components/ErrorBoundary";
 import Login from "./pages/Login";
-import Cases from "./pages/Cases";
-import Overview from "./pages/Overview";
-import Upload from "./pages/Upload";
-import Statements from "./pages/Statements";
-import Persons from "./pages/Persons";
-import Accounts from "./pages/Accounts";
-import Transactions from "./pages/Transactions";
-import AICategories from "./pages/AICategories";
-import Insights from "./pages/Insights";
-import Review from "./pages/Review";
-import Assistant from "./pages/Assistant";
-import CategoryManagement from "./pages/CategoryManagement";
-import Reports from "./pages/Reports";
-import AISettings from "./pages/AISettings";
-import Users from "./pages/Users";
+const Cases = lazy(() => import("./pages/Cases"));
+const Overview = lazy(() => import("./pages/Overview"));
+const Upload = lazy(() => import("./pages/Upload"));
+const Statements = lazy(() => import("./pages/Statements"));
+const Persons = lazy(() => import("./pages/Persons"));
+const Accounts = lazy(() => import("./pages/Accounts"));
+const Transactions = lazy(() => import("./pages/Transactions"));
+const AICategories = lazy(() => import("./pages/AICategories"));
+const Insights = lazy(() => import("./pages/Insights"));
+const Review = lazy(() => import("./pages/Review"));
+const Assistant = lazy(() => import("./pages/Assistant"));
+const CategoryManagement = lazy(() => import("./pages/CategoryManagement"));
+const Reports = lazy(() => import("./pages/Reports"));
+const AISettings = lazy(() => import("./pages/AISettings"));
+const Users = lazy(() => import("./pages/Users"));
 
 /** Case pages need an open case: every request they make is scoped to it (X-Case-ID). */
 function RequireCase() {
@@ -37,6 +39,8 @@ export default function App() {
       {!token ? (
         <Routes><Route path="*" element={<Login />} /></Routes>
       ) : (
+        <ErrorBoundary>
+        <Suspense fallback={<Loading />}>
         <Routes>
           <Route element={<Layout />}>
             <Route index element={<Cases />} />
@@ -59,6 +63,8 @@ export default function App() {
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>
         </Routes>
+        </Suspense>
+        </ErrorBoundary>
       )}
     </ThemeProvider>
   );

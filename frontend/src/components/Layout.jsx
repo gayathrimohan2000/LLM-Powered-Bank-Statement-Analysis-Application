@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   Avatar, Badge, Box, Divider, Drawer, IconButton, ListItemIcon, Menu, MenuItem, Select, Stack, Tooltip, Typography, useMediaQuery,
@@ -33,7 +33,10 @@ import { useDispatch, useSelector } from "react-redux";
 import api from "../api/client";
 import { caseInfo, closeCase, dataChanged, logout, openCase, switchWorkspace, toggleMode, toggleSidebar } from "../store";
 import { BRAND } from "../theme";
-import { useApi } from "./common";
+import { Loading, useApi } from "./common";
+import AccountDialog from "./AccountDialog";
+import ErrorBoundary from "./ErrorBoundary";
+import KeyIcon from "@mui/icons-material/KeyRounded";
 
 // Case pages (everything but Cases and Settings) work on the open case only, and are listed only while a case is open.
 export const NAV_GROUPS = [
@@ -143,6 +146,7 @@ export default function Layout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [menu, setMenu] = useState(null);
   const [caseMenu, setCaseMenu] = useState(null);
+  const [account, setAccount] = useState(false);
   const { caseId, info } = useSelector((s) => s.case);
   const { data: reviewStats } = useApi(caseId ? "/review/stats" : null, null, { interval: 30000, enabled: !!caseId });
   const caseList = useApi(caseMenu ? "/cases" : null, { page_size: 20, status: "open" }, { enabled: !!caseMenu, live: false });
@@ -281,6 +285,7 @@ export default function Layout() {
                 <Divider />
               </Box>
             )}
+            <MenuItem onClick={() => { setMenu(null); setAccount(true); }}><ListItemIcon><KeyIcon fontSize="small" /></ListItemIcon>Password & sessions</MenuItem>
             <MenuItem onClick={() => { setMenu(null); navigate("/users"); }}><ListItemIcon><UsersIcon fontSize="small" /></ListItemIcon>Users & audit</MenuItem>
             <MenuItem onClick={() => { setMenu(null); navigate("/settings"); }}><ListItemIcon><SettingsIcon fontSize="small" /></ListItemIcon>AI model</MenuItem>
             <Divider />
@@ -288,9 +293,14 @@ export default function Layout() {
           </Menu>
         </Box>
         <Box component="main" sx={{ flex: 1, p: { xs: 1.25, sm: 2, md: 3 }, maxWidth: 1680, width: "100%", mx: "auto" }}>
-          <Outlet />
+          <ErrorBoundary resetKey={pathname}>
+            <Suspense fallback={<Loading />}>
+              <Outlet />
+            </Suspense>
+          </ErrorBoundary>
         </Box>
       </Box>
+      <AccountDialog open={account} onClose={() => setAccount(false)} />
     </Box>
   );
 }

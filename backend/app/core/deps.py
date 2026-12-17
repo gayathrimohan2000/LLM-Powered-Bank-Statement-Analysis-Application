@@ -51,15 +51,19 @@ class CaseContext(WorkspaceContext):
 def get_current_user(creds: HTTPAuthorizationCredentials | None = Depends(bearer), db: Session = Depends(get_db)) -> User:
     if not creds:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated", headers={"WWW-Authenticate": "Bearer"})
-    user_id = decode_access_token(creds.credentials)
-    if not user_id:
+    decoded = decode_access_token(creds.credentials)
+    if not decoded:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired token", headers={"WWW-Authenticate": "Bearer"})
+    user_id, version = decoded
     try:
         user = db.get(User, uuid.UUID(user_id))
     except ValueError:
         user = None
     if not user or not user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User inactive or not found")
+    if version != (user.token_version or 0):
+        # signed out everywhere, password changed or account deactivated after this token was issued
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session ended; please sign in again", headers={"WWW-Authenticate": "Bearer"})
     return user
 
 

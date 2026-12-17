@@ -87,7 +87,18 @@ Status as of 2026-12-16. ✅ means implemented and covered by an automated test 
 - ✅ Migration `03a1c5e9d2f4` keeps existing data in one "Existing data" case per workspace. It was verified on a copy of the live database (identical counts and statuses), and the round trip is tested
 - ✅ Tests: `test_cases.py` (13) and `test_migration_cases.py` (1)
 
-## 2. Automated test checklist (`pytest tests` → 98 passed, 27 live-model tests skipped)
+### Phase 12: production hardening
+- ✅ Production start-up refuses weak or malformed keys and `CORS_ORIGINS=*`; API docs off and registration closed by default
+- ✅ Sign-in lockout per account and per IP, shared through Redis; unknown and known accounts answer alike
+- ✅ Revocable sessions (`users.token_version`, migration `04b8e2f6c3d1`): password change, sign out everywhere and deactivation end every token at once; change-password UI
+- ✅ Request ids, JSON logs in production, no stack traces in responses, CSP and other security headers, HSTS on HTTPS
+- ✅ Restart policies, log rotation, health checks for every service, scheduled verified backups with retention, restore script
+- ✅ HTTPS variant (`docker-compose.tls.yml`, `nginx-tls.conf`); nginx sets the real client IP
+- ✅ All known dependency vulnerabilities fixed (pip-audit, npm audit: none), including FastAPI/Starlette, PyJWT, cryptography, Pillow, python-multipart and React Router
+- ✅ Error boundary and lazy-loaded pages (main bundle 199 kB → 39 kB)
+- ✅ CI workflow; generated API reference ([03-api.md](03-api.md))
+
+## 2. Automated test checklist (`pytest tests` → 106 passed, 27 live-model tests skipped)
 
 | Area | Tests |
 |---|---|
@@ -113,6 +124,7 @@ Status as of 2026-12-16. ✅ means implemented and covered by an automated test 
 | Case isolation: identical statements in two cases, cross-case 404s, case deletion, in-case duplicates, database-level link rejection | `test_cases.py` |
 | Folder upload: subfolders, skipped / modified / new on re-upload, another case processed independently | `test_cases.py` |
 | Case migration keeps existing data | `test_migration_cases.py` |
+| Production configuration, sign-in lockout, session revocation, token forgery, headers | `test_security.py` |
 | RBAC (viewer cannot upload or export) | `test_16` |
 | Invalid LLM output → failed file → retry recovers, idempotently | `test_17` |
 | Safe deletion keeps transactions proven elsewhere | `test_18` |

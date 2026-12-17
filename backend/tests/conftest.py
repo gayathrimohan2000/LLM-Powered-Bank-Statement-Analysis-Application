@@ -14,6 +14,9 @@ os.environ.setdefault("SECRET_KEY", "test-secret-key-test-secret-key-0123456789"
 os.environ.setdefault("ENCRYPTION_KEY", "kZr6cS3m0vXyqv1o2gWv4v3hJ3S5x6b9QF2bq3s7T0E=")
 os.environ.setdefault("FINGERPRINT_KEY", "test-fingerprint-key")
 os.environ["ALLOW_REGISTRATION"] = "true"
+os.environ["ENVIRONMENT"] = "test"
+# a Redis database of its own, so login-throttle counters never touch (or leak into) the running application
+os.environ["REDIS_URL"] = os.environ.get("REDIS_URL", "redis://localhost:6379/0").rsplit("/", 1)[0] + "/15"
 
 import psycopg  # noqa: E402
 import pytest  # noqa: E402
@@ -28,6 +31,11 @@ def _admin_dsn():
 
 
 def pytest_sessionstart(session):
+    try:
+        import redis
+        redis.Redis.from_url(os.environ["REDIS_URL"], socket_timeout=2).flushdb()
+    except Exception:  # noqa: BLE001 - without Redis the throttle falls back to memory
+        pass
     with psycopg.connect(_admin_dsn(), autocommit=True) as conn:
         conn.execute(f"DROP DATABASE IF EXISTS {TEST_DB} WITH (FORCE)")
         conn.execute(f"CREATE DATABASE {TEST_DB}")

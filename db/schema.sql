@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict H2nYczARd5m8Yj5z9wvvZU6xVgXo4ZiaCronZ7lsJwVWHpGMemHRYgpzkK9CrYk
+\restrict Yjc7AT3wlhBFkp5XWfdivMhJyL3dDMYqH5ezfEpK8yn1LtsgljKgQnRiHBzhrrp
 
 -- Dumped from database version 16.16
 -- Dumped by pg_dump version 16.16
@@ -634,7 +634,9 @@ CREATE TABLE public.users (
     password_hash character varying(255) NOT NULL,
     is_active boolean NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    last_login_at timestamp with time zone
+    last_login_at timestamp with time zone,
+    token_version integer DEFAULT 0 NOT NULL,
+    password_changed_at timestamp with time zone
 );
 
 
@@ -2525,5 +2527,5 @@ ALTER TABLE ONLY public.workspaces
 -- PostgreSQL database dump complete
 --
 
-\unrestrict H2nYczARd5m8Yj5z9wvvZU6xVgXo4ZiaCronZ7lsJwVWHpGMemHRYgpzkK9CrYk
+\unrestrict Yjc7AT3wlhBFkp5XWfdivMhJyL3dDMYqH5ezfEpK8yn1LtsgljKgQnRiHBzhrrp
 

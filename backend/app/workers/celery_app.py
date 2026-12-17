@@ -1,5 +1,5 @@
 from celery import Celery
-from celery.signals import worker_ready
+from celery.signals import setup_logging, worker_ready
 
 from app.core.config import get_settings
 
@@ -21,6 +21,12 @@ celery_app.conf.update(
     result_expires=86400,
     broker_connection_retry_on_startup=True,
 )
+
+
+@setup_logging.connect
+def _logging(**_):
+    from app.core.logging import configure_logging
+    configure_logging(settings.json_logs)
 
 
 @worker_ready.connect

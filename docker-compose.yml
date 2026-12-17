@@ -1,5 +1,12 @@
 name: bank-statement-ai
 
+# Every service restarts after a crash or a reboot and keeps at most 3 x 10 MB of logs.
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
 x-backend-env: &backend-env
   DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
   REDIS_URL: redis://redis:6379/0
@@ -11,7 +18,10 @@ x-backend-env: &backend-env
   DEFAULT_LLM_MODEL: ${DEFAULT_LLM_MODEL}
   LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-300}
   MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
-  ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-true}
+  ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
+  ENABLE_API_DOCS: ${ENABLE_API_DOCS:-}
+  LOGIN_MAX_FAILURES_PER_ACCOUNT: ${LOGIN_MAX_FAILURES_PER_ACCOUNT:-5}
+  LOGIN_LOCKOUT_MINUTES: ${LOGIN_LOCKOUT_MINUTES:-15}
   CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080,http://localhost:5173}
   ENVIRONMENT: ${ENVIRONMENT:-production}
   # One worker container: every job still "running" when it starts was interrupted, so re-queue it at once.
@@ -20,6 +30,7 @@ x-backend-env: &backend-env
 
 services:
   db:
+    <<: *service
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
@@ -33,6 +44,7 @@ services:
       retries: 20
 
   redis:
+    <<: *service
     image: redis:7-alpine
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     healthcheck:
@@ -41,6 +53,7 @@ services:
       retries: 20
 
   backend:
+    <<: *service
     build: ./backend
     environment: *backend-env
     volumes: [storage:/data/storage]
@@ -49,12 +62,16 @@ services:
       db: {condition: service_healthy}
       redis: {condition: service_healthy}
     ports: ["127.0.0.1:${BACKEND_PORT:-8000}:8000"]
+    # nginx overwrites X-Forwarded-For with the real client address, so it can be trusted here (the port is not
+    # reachable from other machines); per-IP login throttling and audit IPs depend on it.
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*' --workers ${API_WORKERS:-2} --timeout-graceful-shutdown 30"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/api/health/live')"]
       interval: 10s
       retries: 30
 
   worker:
+    <<: *service
     build: ./backend
     command: ["celery", "-A", "app.workers.celery_app", "worker", "--loglevel=INFO", "--concurrency=${WORKER_CONCURRENCY:-2}", "-Q", "extraction,classification", "-B", "-s", "/tmp/celerybeat-schedule"]
     environment: *backend-env
@@ -62,15 +79,51 @@ services:
     extra_hosts: ["host.docker.internal:host-gateway"]
     depends_on:
       backend: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.workers.celery_app inspect ping -d celery@$$HOSTNAME --timeout 10 | grep -q pong"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 60s
+    # let a running statement finish its current step on shutdown
+    stop_grace_period: 2m
 
   frontend:
+    <<: *service
     build: ./frontend
-    ports: ["127.0.0.1:${FRONTEND_PORT:-8080}:80"]
-    depends_on: [backend]
+    ports: ["${FRONTEND_BIND:-127.0.0.1}:${FRONTEND_PORT:-8080}:80"]
+    depends_on:
+      backend: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/healthz"]
+      interval: 30s
+      retries: 3
+
+  # Scheduled backups: a PostgreSQL dump and an archive of the (encrypted) uploaded files every BACKUP_INTERVAL_HOURS,
+  # kept for BACKUP_KEEP_DAYS, in ./backups. The keys in .env are NOT included: keep a copy of .env somewhere safe,
+  # because without ENCRYPTION_KEY the encrypted fields and files in a backup cannot be read.
+  backup:
+    <<: *service
+    image: postgres:16-alpine
+    environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB}
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - ./scripts/backup.sh:/backup.sh:ro
+      - storage:/data/storage:ro
+      - ${BACKUP_DIR:-./backups}:/backups
+    command: ["sh", "/backup.sh", "loop"]
+    depends_on:
+      db: {condition: service_healthy}
 
   # Optional: run Ollama in a container instead of on the host
   #   docker compose --profile ollama up -d   and set OLLAMA_BASE_URL=http://ollama:11434
   ollama:
+    <<: *service
     image: ollama/ollama:latest
     profiles: ["ollama"]
     volumes: [ollama:/root/.ollama]

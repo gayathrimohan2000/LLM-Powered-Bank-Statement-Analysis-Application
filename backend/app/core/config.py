@@ -1,6 +1,11 @@
+import base64
+import binascii
 from functools import lru_cache
 
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+WEAK_SECRETS = {"change-me", "changeme", "secret", "password", "dev", "test"}
 
 
 class Settings(BaseSettings):
@@ -18,7 +23,17 @@ class Settings(BaseSettings):
     fingerprint_key: str  # HMAC key for identity fingerprints
 
     access_token_expire_minutes: int = 480
-    allow_registration: bool = True
+    # Off by default: the very first user can always register (and becomes owner); later users are added by an admin.
+    allow_registration: bool = False
+    # Interactive API docs (/api/docs, /api/redoc, /api/openapi.json). None = on in development, off in production.
+    enable_api_docs: bool | None = None
+
+    # Login throttling (shared through Redis, so it holds across processes and restarts)
+    login_max_failures_per_account: int = 5
+    login_max_failures_per_ip: int = 30
+    login_lockout_minutes: int = 15
+
+    log_format: str = "auto"  # auto (json in production, text otherwise) | json | text
 
     storage_dir: str = "./storage"
     max_upload_mb: int = 25
@@ -38,6 +53,43 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [s.strip() for s in self.cors_origins.split(",") if s.strip()]
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment.lower() in ("production", "prod")
+
+    @property
+    def api_docs_enabled(self) -> bool:
+        return (not self.is_production) if self.enable_api_docs is None else self.enable_api_docs
+
+    @property
+    def json_logs(self) -> bool:
+        return self.log_format == "json" or (self.log_format == "auto" and self.is_production)
+
+    @field_validator("enable_api_docs", mode="before")
+    @classmethod
+    def _blank_is_default(cls, v):
+        return None if isinstance(v, str) and not v.strip() else v
+
+    @model_validator(mode="after")
+    def _check_secrets(self):
+        """Refuse to start with keys that are malformed, or (in production) weak; a bad key would otherwise only
+        surface when the first PAN is encrypted, or would silently make tokens forgeable."""
+        try:
+            if len(base64.urlsafe_b64decode(self.encryption_key.encode())) != 32:
+                raise ValueError
+        except (ValueError, binascii.Error):
+            raise ValueError("ENCRYPTION_KEY must be a Fernet key (url-safe base64 of 32 bytes); run scripts/generate_env.py")
+        if self.is_production:
+            for name in ("secret_key", "fingerprint_key"):
+                value = getattr(self, name)
+                if len(value) < 32 or value.lower() in WEAK_SECRETS:
+                    raise ValueError(f"{name.upper()} must be a random value of at least 32 characters in production")
+            if self.secret_key == self.fingerprint_key:
+                raise ValueError("SECRET_KEY and FINGERPRINT_KEY must differ")
+            if "*" in self.cors_origin_list:
+                raise ValueError("CORS_ORIGINS must list explicit origins in production, not '*'")
+        return self
 
 
 @lru_cache

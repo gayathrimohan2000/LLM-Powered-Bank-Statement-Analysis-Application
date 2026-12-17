@@ -59,6 +59,7 @@ It does not use or depend on any other application. All AI inference runs on a l
 **Reports.** Transactions, monthly, category, income/expense and consolidated reports in Excel, CSV, JSON or PDF. Every export includes all matching rows, not one page.
 
 **Security.**
+- Sign-in lockout after repeated failures, sessions revoked at once on password change, "sign out everywhere" or deactivation, and registration closed after the first user.
 - Role-based access with five roles, isolation between workspaces, and isolation between cases enforced by the database (composite foreign keys), the API (`X-Case-ID` validated on every case request) and an automatic per-request query scope.
 - Sensitive fields are encrypted at rest. Revealing a full PAN or account number requires the admin role and is audited.
 - Defences against prompt injection, formula injection in CSV exports, XXE in XML uploads and path traversal.
@@ -142,6 +143,7 @@ docker compose run --rm -v "$PWD/backend:/app" -v "$PWD/samples:/samples:ro" bac
 | `tests/test_pipeline.py` | End to end through the HTTP API: every format, duplicates and overlap, person resolution, masked-account review, categorisation and the review threshold, manual verification surviving reclassification, transfers, dashboard totals checked against ground truth, currency separation, reports exporting all rows, chat, RBAC, workspace isolation, prompt injection and deletion |
 | `tests/test_cases.py` | Case management and isolation: identical statements in two cases stay independent (no shared rows, no cross-case matching, duplicate flags or cache reuse, no doubled dashboards), cross-case access returns 404, case deletion, in-case duplicate prevention, database-level cross-case link rejection, folder upload (subfolders, re-upload skips unchanged files, modified and new files processed, other case processed independently), case CRUD and roles |
 | `tests/test_migration_cases.py` | The case migration keeps all pre-existing data, in one "Existing data" case per workspace (upgrade, downgrade, upgrade) |
+| `tests/test_security.py` | Production configuration checks (weak keys refused, docs and registration closed by default), sign-in lockout, no account enumeration, password change and "sign out everywhere" revoking tokens, deactivation, forged and malformed tokens, request id and security headers |
 | `tests/test_prompts.py` | Every prompt file against the meta-schema and the Pydantic contract, rendering, input rejection, schema enforcement and retry, Prompt Management API (edit, validate, test, activate, restore, RBAC, workspace isolation, audit), relationship validation (invented refs rejected, joint accounts, a missing holder), weak duplicates, subcategory pass, call statistics and the legacy engine |
 | `tests/test_llm_live.py` | **Real local model** (skipped unless `LIVE_LLM=1`): every prompt example, prompt injection, unknown merchants, a missing holder, exact amounts, no invented refs, off-topic questions |
 
@@ -150,6 +152,8 @@ Run the live-model tests with:
 ```bash
 docker compose run --rm -e LIVE_LLM=1 -v "$PWD/backend:/app" backend python -m pytest tests/test_llm_live.py -q
 ```
+
+CI (`.github/workflows/ci.yml`) runs these tests, the frontend build, `pip-audit` and `npm audit`, the prompt-schema and API-reference checks, and validates and builds the images on every push.
 
 The fake LLM is used only by the tests. Real model quality is measured separately with `scripts/evaluate_llm.py`; see [docs/evaluation/](docs/evaluation/).
 
@@ -166,8 +170,8 @@ Go to **AI settings**, pick any model installed in Ollama, and use **Test connec
 | Document | Contents |
 |---|---|
 | [docs/01-system-design.md](docs/01-system-design.md) | Environment evaluation, assumptions, architecture, workflow, ER diagram, folder structure |
-| [docs/02-deployment.md](docs/02-deployment.md) | Deployment, configuration, operations, backup, hardware sizing, troubleshooting |
-| [docs/03-api.md](docs/03-api.md) | API overview with request and response examples |
+| [docs/02-deployment.md](docs/02-deployment.md) | Deployment, configuration, HTTPS, logging, scheduled backups and restore, hardware sizing, security checklist, troubleshooting |
+| [docs/03-api.md](docs/03-api.md) | API reference generated from the code: conventions, an example, every endpoint |
 | [docs/04-ai-and-prompts.md](docs/04-ai-and-prompts.md) | Structured JSON prompts, Prompt Manager, Prompt Management UI, validation, safety rules |
 | [docs/05-checklists.md](docs/05-checklists.md) | Implementation and testing checklists, acceptance status, known limitations |
 | [docs/06-prompt-comparison-report.md](docs/06-prompt-comparison-report.md) | Test report: legacy text prompts vs structured JSON prompts on the same data and model |

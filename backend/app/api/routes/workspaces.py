@@ -95,6 +95,8 @@ def update_member(member_id: uuid.UUID, body: MemberUpdate, ctx: WorkspaceContex
     if body.is_active is not None:
         if m.user_id == ctx.user.user_id:
             raise HTTPException(400, "You cannot deactivate yourself")
+        if user.is_active and not body.is_active:
+            user.token_version = (user.token_version or 0) + 1  # end every open session of the user now
         user.is_active = body.is_active
     audit.log_ctx(db, ctx, "member.update", entity_type="user", entity_id=user.user_id, before=before,
                   after={"role": m.role, "is_active": user.is_active})
