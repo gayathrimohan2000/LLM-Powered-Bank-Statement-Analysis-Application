@@ -59,12 +59,11 @@ curl -s "localhost:8080/api/dashboard/summary" -H "Authorization: Bearer $TOKEN"
 
 | Endpoint | Scope | Purpose | Query parameters |
 |---|---|---|---|
-| `GET /api/cases` | W | Cases the caller may see (owners and admins: all of the workspace, optionally those of one member) | `search`, `status`, `user_id`, `page`, `page_size` |
+| `GET /api/cases` | W | Every case of the workspace, optionally only those one member created or worked on | `search`, `status`, `user_id`, `page`, `page_size` |
 | `POST /api/cases` | W | Create a case; it gets a unique case number |  |
 | `GET /api/cases/{case_id}` | W | Get Case |  |
 | `PATCH /api/cases/{case_id}` | W | Rename a case, change its description, or close / reopen it |  |
 | `DELETE /api/cases/{case_id}` | W | Delete a case and ALL its data (people, accounts, statements, transactions, files) | `confirm` |
-| `PUT /api/cases/{case_id}/members` | W | Owners and admins: set who may open the case (members of this workspace only; owners and admins always can) |  |
 
 ### Category management
 
@@ -181,5 +180,6 @@ curl -s "localhost:8080/api/dashboard/summary" -H "Authorization: Bearer $TOKEN"
 | `PATCH /api/workspaces/current` | W | Rename the workspace or set its data-retention period |  |
 | `GET /api/workspaces/current/members` | W | Members with their role and the number of this workspace's cases they can open as a case member |  |
 | `POST /api/workspaces/current/members` | W | Add a user to the workspace (creates the account if the email is new) |  |
+| `GET /api/workspaces/current/directory` | W | Colleagues in this workspace (names and roles only), for the member filter on the Cases page |  |
 | `PATCH /api/workspaces/current/members/{member_id}` | W | Update Member |  |
 | `DELETE /api/workspaces/current/members/{member_id}` | W | Remove Member |  |

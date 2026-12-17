@@ -8,7 +8,7 @@ from app.core.deps import WorkspaceContext, get_current_user, require
 from app.core.security import hash_password
 from app.db.session import get_db
 from app.models import Case, CaseMember, User, Workspace, WorkspaceMember
-from app.schemas.api import MemberCreate, MemberOut, MemberUpdate, WorkspaceCreate, WorkspaceOut, WorkspaceUpdate
+from app.schemas.api import DirectoryEntry, MemberCreate, MemberOut, MemberUpdate, WorkspaceCreate, WorkspaceOut, WorkspaceUpdate
 from app.services import audit
 from app.services.seed import seed_workspace
 
@@ -52,6 +52,14 @@ def list_members(ctx: WorkspaceContext = Depends(require("manage_users")), db: S
     counts = dict(db.execute(select(CaseMember.user_id, func.count()).join(Case, Case.case_id == CaseMember.case_id)
                              .where(Case.workspace_id == ctx.workspace_id).group_by(CaseMember.user_id)).all())
     return [_member_out(m, u, counts.get(u.user_id, 0)) for m, u in rows]
+
+
+@router.get("/current/directory", response_model=list[DirectoryEntry],
+            summary="Colleagues in this workspace (names and roles only), for the member filter on the Cases page")
+def directory(ctx: WorkspaceContext = Depends(require("view")), db: Session = Depends(get_db)):
+    rows = db.execute(select(WorkspaceMember.role, User).join(User, User.user_id == WorkspaceMember.user_id)
+                      .where(WorkspaceMember.workspace_id == ctx.workspace_id).order_by(User.full_name))
+    return [DirectoryEntry(user_id=u.user_id, full_name=u.full_name, role=role, is_active=u.is_active) for role, u in rows]
 
 
 @router.post("/current/members", response_model=MemberOut, status_code=201,

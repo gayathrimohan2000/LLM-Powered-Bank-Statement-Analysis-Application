@@ -1,9 +1,8 @@
 """Case management (workspace level). Everything inside a case is reached through the case-scoped
 endpoints with the X-Case-ID header, which the backend validates against the caller's workspace and access.
 
-Visibility: owners and admins see every case of the workspace (and can list the cases of one member);
-analysts, reviewers and viewers see only the cases they are a member of. The creator is a member automatically;
-owners and admins decide who else may open a case."""
+Visibility: every member sees every case of their workspace (and can list the cases of one member); the role decides
+what they may do inside a case. No case of another workspace is ever visible."""
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -14,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.deps import WorkspaceContext, require
 from app.db.session import get_db
 from app.models import Case, CaseMember, ProcessingJob, User, WorkspaceMember
-from app.schemas.api import CaseCounts, CaseCreate, CaseMembersIn, CaseOut, CaseUpdate, CaseUserOut, Page
+from app.schemas.api import CaseCounts, CaseCreate, CaseOut, CaseUpdate, CaseUserOut, Page
 from app.services import audit, case_access, cases, deletion
 
 router = APIRouter(prefix="/cases", tags=["Cases"])
@@ -61,9 +60,9 @@ def _name_taken(db: Session, ctx: WorkspaceContext, name: str, exclude: uuid.UUI
 
 
 @router.get("", response_model=Page[CaseOut],
-            summary="Cases the caller may see (owners and admins: all of the workspace, optionally those of one member)")
+            summary="Every case of the workspace, optionally only those one member created or worked on")
 def list_cases(search: str | None = Query(None, max_length=200), status: str | None = Query(None, pattern="^(open|closed)$"),
-               user_id: uuid.UUID | None = Query(None, description="Owners and admins: only cases this member created or belongs to"),
+               user_id: uuid.UUID | None = Query(None, description="Only cases this member created or belongs to"),
                page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=500),
                ctx: WorkspaceContext = Depends(require("view")), db: Session = Depends(get_db)):
     q = select(Case).where(Case.workspace_id == ctx.workspace_id, case_access.visible_filter(ctx))
@@ -128,28 +127,6 @@ def update_case(case_id: uuid.UUID, body: CaseUpdate, ctx: WorkspaceContext = De
                   after={"name": case.name, "description": case.description, "status": case.status})
     db.commit()
     db.refresh(case)
-    return _full(db, ctx, case)
-
-
-@router.put("/{case_id}/members", response_model=CaseOut,
-            summary="Owners and admins: set who may open the case (members of this workspace only; owners and admins always can)")
-def set_case_members(case_id: uuid.UUID, body: CaseMembersIn, ctx: WorkspaceContext = Depends(require("assign_cases")),
-                     db: Session = Depends(get_db)):
-    case = _get(db, ctx, case_id)
-    wanted = set(body.user_ids)
-    in_ws = set(db.scalars(select(WorkspaceMember.user_id).where(WorkspaceMember.workspace_id == ctx.workspace_id,
-                                                                  WorkspaceMember.user_id.in_(wanted)))) if wanted else set()
-    if wanted - in_ws:
-        # never reveal whether the id is a user of another workspace
-        raise HTTPException(422, "Only members of this workspace can be given access to its cases")
-    current = set(db.scalars(select(CaseMember.user_id).where(CaseMember.case_id == case_id)))
-    for uid in current - wanted:
-        db.execute(CaseMember.__table__.delete().where(CaseMember.case_id == case_id, CaseMember.user_id == uid))
-    for uid in wanted - current:
-        db.add(CaseMember(case_id=case_id, user_id=uid, added_by=ctx.user.user_id))
-    audit.log_ctx(db, ctx, "case.members", entity_type="case", entity_id=case_id, case_id=case_id,
-                  before={"user_ids": sorted(map(str, current))}, after={"user_ids": sorted(map(str, wanted))})
-    db.commit()
     return _full(db, ctx, case)
 
 

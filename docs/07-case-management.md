@@ -23,10 +23,10 @@ These stay **workspace-wide** because they are configuration, not case data: use
   | Role | Sees | Can |
   |---|---|---|
   | owner | every case of the workspace | everything, including adding or removing owners |
-  | admin | every case of the workspace | everything except managing owners: members, case access, settings, deleting data |
-  | analyst | cases they created or were given | create cases; upload, review, classify, export |
-  | reviewer | cases they were given | review items and correct categories (no upload or export) |
-  | viewer | cases they were given | read dashboards, transactions, people and insights on screen; use the AI assistant |
+  | admin | every case of the workspace | everything except managing owners: members, settings, deleting data |
+  | analyst | every case of the workspace | create cases; upload, review, classify, export |
+  | reviewer | every case of the workspace | review items and correct categories (no upload or export) |
+  | viewer | every case of the workspace | read dashboards, transactions, people and insights on screen; use the AI assistant |
 
 - **Menus follow the role.** `GET /api/auth/me` returns each workspace's `permissions`, and the app builds its menus, pages and buttons from them. Items a role may not use are hidden; a page opened by URL shows "Not available for your role". The app re-reads the role every 2 minutes and when its window regains focus, so a role change shows without signing out. The backend still checks every request; hiding a button is only a convenience.
 
@@ -41,13 +41,13 @@ These stay **workspace-wide** because they are configuration, not case data: use
   | New case, rename, close; Category management | `manage_cases`, `manage_categories` | owner, admin, analyst |
   | Reveal account number or PAN | `reveal_sensitive` | owner, admin |
   | Delete files or cases | `delete_data` | owner, admin |
-  | Manage access, member filter | `assign_cases`, `view_all_cases` | owner, admin |
+  | All cases of the workspace, "Created by" filter | `view_all_cases` | all |
   | Users & Audit, AI model settings | `manage_users`, `manage_settings` | owner, admin |
 
-- **Case access.** Whoever creates a case can open it. Owners and admins see every case and choose who else may open each one, with **Manage access** on the case card (`PUT /api/cases/{id}/members`). Only members of the same workspace can be given access. A member without access does not see that the case exists: it is missing from their list, and opening it by ID returns 404.
-- **Per-member view.** On the Cases page, owners and admins can pick a member to see only the cases that member created or was given (`GET /api/cases?user_id=…`). The Users page shows each member's number of cases.
-- Removing a member from the workspace also removes their access to its cases. Demoting an admin to analyst narrows their view to their own cases at once. Deactivating a member ends their sessions.
-- **Migration `05c4a7d2e9f1`** keeps existing access. Each case's creator becomes its member, and the "Existing data" cases, which have no creator, are given to every member their workspace had at the time.
+- **Case visibility.** Every member sees every case of their workspace, on the same Cases page: each card shows the case's figures and who created it. Inside a case the role decides what they can do. A case of another workspace never appears, and opening one by ID returns 404.
+- **Per-member view.** Everyone can filter the Cases page by **Created by** (`GET /api/cases?user_id=…`); the list of names and roles comes from `GET /api/workspaces/current/directory`, which gives no e-mail addresses. The Users page shows each member's number of cases.
+- Removing a member from the workspace ends their access to all of its cases at once. Deactivating a member ends their sessions.
+- **`case_members`** (migration `05c4a7d2e9f1`) records each case's creator; it feeds the filter and the case counts. It no longer limits who sees a case, so there is no "Manage access" any more.
 
 ## 1. Using cases
 
@@ -65,7 +65,7 @@ These stay **workspace-wide** because they are configuration, not case data: use
 
    The **Reports** page has every report type and format, all restricted to the case.
 
-Roles: owner, admin and analyst can create, rename, close and reopen the cases they can see. Only owner and admin can delete a case or change who may open it. Reviewers and viewers work only in the cases they were given (see §0).
+Roles: owner, admin and analyst can create, rename, close and reopen cases. Only owner and admin can delete a case. Reviewers and viewers see every case and work in it within their role (see §0).
 
 ## 2. Uploading files and folders
 

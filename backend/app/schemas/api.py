@@ -97,6 +97,14 @@ class MemberOut(BaseModel):
     created_at: datetime
 
 
+class DirectoryEntry(BaseModel):
+    """A colleague in the workspace as every member sees them (for the member filter on the Cases page)."""
+    user_id: uuid.UUID
+    full_name: str
+    role: str
+    is_active: bool
+
+
 class MemberCreate(BaseModel):
     email: EmailStr
     full_name: str = Field(min_length=1, max_length=255)
@@ -201,11 +209,7 @@ class CaseOut(ORM):
     created_at: datetime
     updated_at: datetime
     counts: CaseCounts = CaseCounts()
-    members: list[CaseUserOut] = []  # who may open the case besides owners and admins
-
-
-class CaseMembersIn(BaseModel):
-    user_ids: list[uuid.UUID] = Field(default_factory=list, max_length=500)
+    members: list[CaseUserOut] = []  # its creator (and anyone given it before every member saw every case)
 
 
 class JobOut(ORM):

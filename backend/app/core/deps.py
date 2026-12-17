@@ -24,9 +24,8 @@ PERMISSIONS: dict[str, set[str]] = {
     "manage_categories": {"owner", "admin", "analyst"},
     "manage_settings": {"owner", "admin"},
     "manage_cases": {"owner", "admin", "analyst"},
-    # every case of the workspace (others: only the cases they are a member of), and deciding who may open a case
-    "view_all_cases": {"owner", "admin"},
-    "assign_cases": {"owner", "admin"},
+    # every member sees every case of their own workspace (never another workspace's); the role decides what they do in it
+    "view_all_cases": {"owner", "admin", "analyst", "reviewer", "viewer"},
     "manage_prompts": {"owner", "admin"},
     "manage_users": {"owner", "admin"},
     "reveal_sensitive": {"owner", "admin"},

@@ -1,8 +1,9 @@
 """Who may see which case.
 
-Inside a workspace, owners and admins see every case. Every other member (analyst, reviewer, viewer) sees only the
-cases they are a member of (case_members); whoever creates a case becomes its member. A case of another workspace
-is never visible, whatever the role: that is checked before any of this.
+Every member of a workspace (owner, admin, analyst, reviewer, viewer) sees every case of that workspace; their role
+decides what they may do inside a case. A case of another workspace is never visible, whatever the role: that is
+checked before any of this. case_members records who created (and, before every member saw every case, who was
+given) a case; it feeds the creator filter and the member case counts.
 """
 import uuid
 

@@ -273,10 +273,7 @@ def test_16_rbac_viewer_cannot_export_or_upload(w, client):
                                                      "role": "viewer"})
     assert r.status_code == 201, r.text
     tok = client.post("/api/auth/login", json={"email": "viewer@example.com", "password": "viewer-password-1"}).json()["access_token"]
-    # members other than owners and admins open only the cases they are given
-    assert client.get("/api/transactions", headers={"Authorization": f"Bearer {tok}", "X-Workspace-ID": str(w.ws),
-                                                     "X-Case-ID": str(w.case)}).status_code == 404
-    assert w.put(f"/cases/{w.case}/members", json={"user_ids": [r.json()["user_id"]]}).status_code == 200
+    # every member of the workspace opens its cases; the role limits what they do there
     h = {"Authorization": f"Bearer {tok}", "X-Workspace-ID": str(w.ws), "X-Case-ID": str(w.case)}
     assert client.get("/api/transactions", headers=h).status_code == 200
     assert client.get("/api/reports/export?report_type=transactions&format=csv", headers=h).status_code == 403

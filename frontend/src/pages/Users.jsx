@@ -14,15 +14,14 @@ const ROLES = ["owner", "admin", "analyst", "reviewer", "viewer"];
 const ROLE_HELP = {
   owner: "Everything, including adding owners. Sees every case",
   admin: "Everything except managing owners: members, case access, AI settings, deleting data. Sees every case",
-  analyst: "Creates cases; uploads, reviews, classifies and exports in the cases they created or were given",
-  reviewer: "Works the review queue and corrects categories in the cases they were given (no upload or export)",
-  viewer: "Read-only dashboards, reports on screen and the AI assistant in the cases they were given",
+  analyst: "Sees every case; creates cases; uploads, reviews, classifies and exports",
+  reviewer: "Sees every case; works the review queue and corrects categories (no upload or export)",
+  viewer: "Sees every case; read-only dashboards, transactions and the AI assistant",
 };
 
 // What each role may do (mirrors PERMISSIONS in backend/app/core/deps.py, which enforces it).
 const MATRIX = [
-  ["See every case of the workspace", ["owner", "admin"]],
-  ["Give members access to a case", ["owner", "admin"]],
+  ["See every case of the workspace", ["owner", "admin", "analyst", "reviewer", "viewer"]],
   ["Create, rename and close cases", ["owner", "admin", "analyst"]],
   ["Upload statements", ["owner", "admin", "analyst"]],
   ["Review items and correct categories", ["owner", "admin", "analyst", "reviewer"]],
@@ -39,8 +38,8 @@ function RoleMatrix() {
     <Paper sx={{ p: 2, mt: 2 }}>
       <Typography variant="subtitle1" fontWeight={600}>What each role can do</Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-        Owners and admins see every case of this workspace. Everyone else sees only the cases they created or that an owner or
-        admin gave them (Cases → Manage access). Nobody outside this workspace sees any of its cases.
+        Everyone in this workspace sees all of its cases; the role decides what they can do in them. Nobody outside this
+        workspace sees any of its cases.
       </Typography>
       <Box sx={{ overflowX: "auto" }}>
         <Table size="small">
@@ -129,7 +128,7 @@ function Members() {
       <ErrorAlert error={error || err} />
       {loading && !data ? <Loading /> : (
         <Table size="small">
-          <TableHead><TableRow><TableCell>Name</TableCell><TableCell>Email</TableCell><TableCell>Role</TableCell><TableCell align="right">Cases</TableCell><TableCell>Active</TableCell>
+          <TableHead><TableRow><TableCell>Name</TableCell><TableCell>Email</TableCell><TableCell>Role</TableCell><TableCell align="right">Their cases</TableCell><TableCell>Active</TableCell>
             <TableCell>Added</TableCell><TableCell /></TableRow></TableHead>
           <TableBody>
             {(data || []).map((m) => {
@@ -149,7 +148,7 @@ function Members() {
                     </TextField>
                   </TableCell>
                   <TableCell align="right">
-                    {["owner", "admin"].includes(m.role) ? <Typography variant="caption" color="text.secondary">all</Typography> : m.case_count}
+                    {m.case_count}
                   </TableCell>
                   <TableCell><Switch size="small" checked={m.is_active} disabled={self} onChange={(e) => update(m, { is_active: e.target.checked })} /></TableCell>
                   <TableCell>{datetime(m.created_at)}</TableCell>
