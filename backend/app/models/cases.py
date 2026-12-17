@@ -9,7 +9,8 @@ person, account or statement can exist independently in several cases.
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, ForeignKeyConstraint, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy import CheckConstraint, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -35,6 +36,17 @@ class Case(Base):
         Index("uq_case_ws_name", "workspace_id", text("lower(name)"), unique=True),
         CheckConstraint("status IN ('open', 'closed')", name="status"),
     )
+
+
+class CaseMember(Base):
+    """Who may open a case. Owners and admins of the workspace see every case; everyone else sees only the cases
+    they are a member of. The creator becomes a member automatically; owners and admins add or remove others."""
+    __tablename__ = "case_members"
+    case_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("cases.case_id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.user_id", ondelete="CASCADE"), primary_key=True,
+                                               index=True)
+    added_by: Mapped[uuid.UUID | None] = uuid_fk("users.user_id", ondelete="SET NULL", nullable=True)
+    created_at: Mapped[datetime] = created_ts()
 
 
 class UploadBatch(Base):

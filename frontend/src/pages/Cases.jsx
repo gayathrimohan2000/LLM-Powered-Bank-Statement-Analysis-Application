@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, ListItemIcon, Menu, MenuItem, Paper, Stack,
-  TablePagination, TextField, ToggleButton, ToggleButtonGroup, Typography,
+  Alert, Avatar, AvatarGroup, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, List, ListItem,
+  ListItemButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, TablePagination, TextField, ToggleButton, ToggleButtonGroup,
+  Tooltip, Typography,
 } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import CasesIcon from "@mui/icons-material/WorkRounded";
@@ -13,15 +14,81 @@ import EditIcon from "@mui/icons-material/EditRounded";
 import LockIcon from "@mui/icons-material/LockRounded";
 import LockOpenIcon from "@mui/icons-material/LockOpenRounded";
 import DeleteIcon from "@mui/icons-material/DeleteOutlineRounded";
+import PeopleIcon from "@mui/icons-material/GroupRounded";
 import { useDispatch, useSelector } from "react-redux";
 import api, { errorText } from "../api/client";
 import { SearchField } from "../components/bits";
 import { EmptyState, ErrorAlert, Loading, PageHeader, useApi } from "../components/common";
 import { caseInfo, closeCase, openCase } from "../store";
 import { date, datetime, num } from "../utils/format";
+import { useCan } from "../utils/permissions";
 
-const MANAGE = new Set(["owner", "admin", "analyst"]);
-const DELETE = new Set(["owner", "admin"]);
+const SEES_ALL = new Set(["owner", "admin"]); // see every case of the workspace and decide who may open each one
+
+const initials = (name) => (name || "?").split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase();
+
+/** Owners and admins: choose which members (analysts, reviewers, viewers) may open this case. */
+function AccessDialog({ target, members, onClose, onSaved }) {
+  const [chosen, setChosen] = useState(() => new Set((target?.members || []).map((m) => m.user_id)));
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  if (!target) return null;
+  const always = (members || []).filter((m) => SEES_ALL.has(m.role));
+  const others = (members || []).filter((m) => !SEES_ALL.has(m.role));
+  const flip = (id) => setChosen((cur) => {
+    const next = new Set(cur);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.put(`/cases/${target.case_id}/members`, { user_ids: [...chosen] });
+      onSaved(r.data);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog open onClose={onClose} fullWidth maxWidth="sm">
+      <DialogTitle>Who can open {target.case_number}?</DialogTitle>
+      <DialogContent>
+        <ErrorAlert error={error} />
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+          Ticked members see this case and can work in it according to their role. Everyone else in the workspace does not even see
+          that it exists. People outside this workspace never can.
+        </Typography>
+        {others.length === 0 ? (
+          <Alert severity="info">There are no analysts, reviewers or viewers in this workspace yet. Add them under Users &amp; Audit.</Alert>
+        ) : (
+          <List dense>
+            {others.map((m) => (
+              <ListItem key={m.user_id} disablePadding>
+                <ListItemButton onClick={() => flip(m.user_id)} disabled={!m.is_active}>
+                  <ListItemIcon><Checkbox edge="start" checked={chosen.has(m.user_id)} tabIndex={-1} disableRipple /></ListItemIcon>
+                  <ListItemText primary={m.full_name} secondary={`${m.email} · ${m.role}${m.is_active ? "" : " · inactive"}`} />
+                  {target.created_by === m.user_id && <Chip size="small" label="Creator" />}
+                </ListItemButton>
+              </ListItem>
+            ))}
+          </List>
+        )}
+        {always.length > 0 && (
+          <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>
+            Always have access (owner or admin): {always.map((m) => m.full_name).join(", ")}
+          </Typography>
+        )}
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button variant="contained" disabled={busy || others.length === 0} onClick={save}>Save access</Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
 
 function CaseDialog({ open, initial, onClose, onSaved }) {
   const [form, setForm] = useState(initial || { name: "", description: "" });
@@ -111,7 +178,7 @@ function Count({ label, value }) {
   );
 }
 
-function CaseCard({ c, current, canManage, canDelete, onOpen, onEdit, onToggle, onDelete }) {
+function CaseCard({ c, current, canManage, canDelete, canAssign, onOpen, onEdit, onToggle, onDelete, onAccess }) {
   const [menu, setMenu] = useState(null);
   const k = c.counts || {};
   const period = k.period_start ? `${date(k.period_start)} – ${date(k.period_end)}` : "No transactions yet";
@@ -136,6 +203,9 @@ function CaseCard({ c, current, canManage, canDelete, onOpen, onEdit, onToggle, 
             <IconButton size="small" onClick={(e) => setMenu(e.currentTarget)} aria-label="case actions"><MoreIcon /></IconButton>
             <Menu anchorEl={menu} open={!!menu} onClose={() => setMenu(null)}>
               <MenuItem onClick={() => { setMenu(null); onEdit(c); }}><ListItemIcon><EditIcon fontSize="small" /></ListItemIcon>Rename / edit</MenuItem>
+              {canAssign && (
+                <MenuItem onClick={() => { setMenu(null); onAccess(c); }}><ListItemIcon><PeopleIcon fontSize="small" /></ListItemIcon>Manage access…</MenuItem>
+              )}
               <MenuItem onClick={() => { setMenu(null); onToggle(c); }}>
                 <ListItemIcon>{c.status === "open" ? <LockIcon fontSize="small" /> : <LockOpenIcon fontSize="small" />}</ListItemIcon>
                 {c.status === "open" ? "Close case" : "Reopen case"}
@@ -156,8 +226,20 @@ function CaseCard({ c, current, canManage, canDelete, onOpen, onEdit, onToggle, 
         <Count label="people" value={k.persons} />
       </Stack>
       <Typography variant="caption" color="text.secondary">
-        {period} · {k.files ? `${num(k.files)} files, last upload ${datetime(k.last_upload_at)}` : "No files uploaded"} · created {date(c.created_at)}
+        {period} · {k.files ? `${num(k.files)} files, last upload ${datetime(k.last_upload_at)}` : "No files uploaded"}
       </Typography>
+      <Stack direction="row" spacing={1} alignItems="center">
+        <Typography variant="caption" color="text.secondary" sx={{ flex: 1, minWidth: 0 }} noWrap>
+          Created {date(c.created_at)}{c.created_by_name ? ` by ${c.created_by_name}` : ""}
+        </Typography>
+        {c.members?.length > 0 && (
+          <Tooltip title={`Can open: ${c.members.map((m) => `${m.full_name} (${m.role || "removed"})`).join(", ")}`}>
+            <AvatarGroup max={4} sx={{ "& .MuiAvatar-root": { width: 24, height: 24, fontSize: 11, fontWeight: 700 } }}>
+              {c.members.map((m) => <Avatar key={m.user_id}>{initials(m.full_name)}</Avatar>)}
+            </AvatarGroup>
+          </Tooltip>
+        )}
+      </Stack>
       <Box sx={{ mt: "auto" }}>
         <Button fullWidth variant={current ? "contained" : "outlined"} endIcon={<OpenIcon />} onClick={() => onOpen(c)}>
           {current ? "Continue" : "Open case"}
@@ -170,9 +252,9 @@ function CaseCard({ c, current, canManage, canDelete, onOpen, onEdit, onToggle, 
 export default function Cases() {
   const dispatch = useDispatch();
   const navigate = useNavigate();
-  const { workspaces, workspaceId } = useSelector((s) => s.auth);
   const currentId = useSelector((s) => s.case.caseId);
-  const role = workspaces.find((w) => w.workspace_id === workspaceId)?.role;
+  const can = useCan();
+  const canManage = can("manage_cases");
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
   const [page, setPage] = useState(0);
@@ -181,7 +263,12 @@ export default function Cases() {
   const [deleting, setDeleting] = useState(null);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
-  const list = useApi("/cases", { search: search || undefined, status: status === "all" ? undefined : status, page: page + 1, page_size: pageSize });
+  const [userFilter, setUserFilter] = useState("");
+  const [access, setAccess] = useState(null);
+  const seesAll = can("view_all_cases");
+  const members = useApi(seesAll ? "/workspaces/current/members" : null, null, { enabled: seesAll });
+  const list = useApi("/cases", { search: search || undefined, status: status === "all" ? undefined : status, user_id: userFilter || undefined,
+    page: page + 1, page_size: pageSize });
 
   const open = (c) => {
     dispatch(openCase(c));
@@ -200,12 +287,23 @@ export default function Cases() {
   return (
     <>
       <PageHeader icon={<CasesIcon />} title="Cases"
-        subtitle="Each case is an independent workspace for one investigation or customer file: its statements, people, accounts, transactions and AI categories are never matched or merged with another case."
-        actions={MANAGE.has(role) && <Button variant="contained" startIcon={<AddIcon />} onClick={() => setDialog({})}>New case</Button>} />
+        subtitle={seesAll
+          ? "All cases of this workspace. Each case is independent: its statements, people, accounts, transactions and AI categories are never matched or merged with another case. Choose who else may open a case with Manage access."
+          : "The cases you created or were given access to. Each case is independent: its data is never matched or merged with another case."}
+        actions={canManage && <Button variant="contained" startIcon={<AddIcon />} onClick={() => setDialog({})}>New case</Button>} />
       <ErrorAlert error={error || list.error} />
       {notice && <Alert severity="success" onClose={() => setNotice(null)} sx={{ mb: 2 }}>{notice}</Alert>}
       <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ mb: 2 }} alignItems={{ sm: "center" }}>
         <SearchField value={search} onChange={(e) => { setSearch(e.target.value); setPage(0); }} placeholder="Search case name or number" />
+        {seesAll && (
+          <TextField select size="small" label="Member" value={userFilter} sx={{ minWidth: 220 }}
+            onChange={(e) => { setUserFilter(e.target.value); setPage(0); }}>
+            <MenuItem value="">All members</MenuItem>
+            {(members.data || []).map((m) => (
+              <MenuItem key={m.user_id} value={m.user_id}>{m.full_name} · {m.role}</MenuItem>
+            ))}
+          </TextField>
+        )}
         <ToggleButtonGroup size="small" exclusive value={status} onChange={(_e, v) => { if (v) { setStatus(v); setPage(0); } }}>
           <ToggleButton value="all">All</ToggleButton>
           <ToggleButton value="open">Open</ToggleButton>
@@ -217,19 +315,21 @@ export default function Cases() {
 
       {!list.data && list.loading && <Loading />}
       {list.data?.total === 0 && (
-        <EmptyState title={search || status !== "all" ? "No matching cases" : "No cases yet"} icon={<CasesIcon fontSize="large" />}>
-          {search || status !== "all" ? "Try another search." : (
+        <EmptyState title={search || status !== "all" || userFilter ? "No matching cases" : "No cases yet"} icon={<CasesIcon fontSize="large" />}>
+          {search || status !== "all" || userFilter ? "Try another search or member." : !canManage ? (
+            "No case has been shared with you yet. An owner or admin of this workspace can give you access to a case."
+          ) : (
             <>
               Create a case, then upload its bank statements (single files or a whole folder).
-              {MANAGE.has(role) && <Box sx={{ mt: 2 }}><Button variant="contained" startIcon={<AddIcon />} onClick={() => setDialog({})}>Create the first case</Button></Box>}
+              {canManage && <Box sx={{ mt: 2 }}><Button variant="contained" startIcon={<AddIcon />} onClick={() => setDialog({})}>Create the first case</Button></Box>}
             </>
           )}
         </EmptyState>
       )}
       <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", md: "1fr 1fr", xl: "1fr 1fr 1fr" } }}>
         {(list.data?.items || []).map((c) => (
-          <CaseCard key={c.case_id} c={c} current={c.case_id === currentId} canManage={MANAGE.has(role)} canDelete={DELETE.has(role)}
-            onOpen={open} onEdit={(x) => setDialog(x)} onToggle={toggle} onDelete={setDeleting} />
+          <CaseCard key={c.case_id} c={c} current={c.case_id === currentId} canManage={canManage} canDelete={can("delete_data")}
+            canAssign={can("assign_cases")} onOpen={open} onEdit={(x) => setDialog(x)} onToggle={toggle} onDelete={setDeleting} onAccess={setAccess} />
         ))}
       </Box>
       {list.data?.total > pageSize && (
@@ -245,6 +345,10 @@ export default function Cases() {
             if (created) open(c);
             else list.reload(true);
           }} />
+      )}
+      {access && (
+        <AccessDialog target={access} members={members.data} onClose={() => setAccess(null)}
+          onSaved={(c) => { setAccess(null); setNotice(`Access to ${c.case_number} updated.`); list.reload(true); members.reload(true); }} />
       )}
       <DeleteDialog target={deleting} onClose={() => setDeleting(null)}
         onDeleted={(c) => {

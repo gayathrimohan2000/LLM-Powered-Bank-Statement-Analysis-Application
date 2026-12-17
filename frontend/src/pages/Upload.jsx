@@ -19,6 +19,7 @@ import { SearchField, TableCard } from "../components/bits";
 import { EmptyState, ErrorAlert, PageHeader, StatusChip, useApi } from "../components/common";
 import { addUploads, clearUploads } from "../store";
 import { bytes, datetime } from "../utils/format";
+import { useCan } from "../utils/permissions";
 
 const ACCEPT = ".csv,.xls,.xlsx,.json,.xml,.pdf,.txt";
 const PER_REQUEST = 20; // server limit per request; a folder is sent in parts that share one batch
@@ -137,6 +138,7 @@ function FileProgress({ st }) {
 
 export default function Upload() {
   const dispatch = useDispatch();
+  const canDelete = useCan()("delete_data");
   const navigate = useNavigate();
   const { info } = useSelector((st) => st.case);
   const closed = info?.status === "closed";
@@ -373,11 +375,11 @@ export default function Upload() {
                           <Tooltip title="Cancel processing"><IconButton size="small" onClick={() => act(() => api.post(`/files/${f.file_id}/cancel`))}>
                             <StopCircleOutlinedIcon fontSize="small" /></IconButton></Tooltip>
                         )}
-                        <Tooltip title="Delete file and its statements"><IconButton size="small" onClick={() => {
+                        {canDelete && <Tooltip title="Delete file and its statements"><IconButton size="small" onClick={() => {
                           if (window.confirm(`Delete ${f.file_name}? Transactions also proven by other statements are kept.`)) {
                             act(() => api.delete(`/files/${f.file_id}`));
                           }
-                        }}><DeleteOutlineIcon fontSize="small" /></IconButton></Tooltip>
+                        }}><DeleteOutlineIcon fontSize="small" /></IconButton></Tooltip>}
                       </TableCell>
                     </TableRow>
                   ))}

@@ -15,6 +15,40 @@ Nothing is ever matched, mapped or merged across cases. The same customer, PAN, 
 
 These stay **workspace-wide** because they are configuration, not case data: users and roles, the category list, AI model settings and prompts.
 
+## 0. Workspaces, members and who sees which case
+
+- **Registering** creates a new account *and* a new workspace, with the new user as its **owner**. Registering never gives access to an existing workspace. Workspaces are completely separate: no case, member or record of one is visible from another. The backend answers 404 for anything of another workspace, and composite foreign keys keep every row in its workspace.
+- **Members.** Owners and admins add people under **Users & Audit** with a role: `owner`, `admin`, `analyst`, `reviewer` or `viewer`. The role decides what a member may do in a case. The backend enforces it on every request, and the Users page shows the full table.
+
+  | Role | Sees | Can |
+  |---|---|---|
+  | owner | every case of the workspace | everything, including adding or removing owners |
+  | admin | every case of the workspace | everything except managing owners: members, case access, settings, deleting data |
+  | analyst | cases they created or were given | create cases; upload, review, classify, export |
+  | reviewer | cases they were given | review items and correct categories (no upload or export) |
+  | viewer | cases they were given | read dashboards, transactions, people and insights on screen; use the AI assistant |
+
+- **Menus follow the role.** `GET /api/auth/me` returns each workspace's `permissions`, and the app builds its menus, pages and buttons from them. Items a role may not use are hidden; a page opened by URL shows "Not available for your role". The app re-reads the role every 2 minutes and when its window regains focus, so a role change shows without signing out. The backend still checks every request; hiding a button is only a convenience.
+
+  | Menu / control | Permission | Roles |
+  |---|---|---|
+  | All cases, Dashboard, Insights, Statements, Transactions, Accounts, People, Categories | `view` | all |
+  | AI assistant | `chat` | all |
+  | Upload, retry and cancel | `upload` | owner, admin, analyst |
+  | Review queue; editing people and accounts | `review` | owner, admin, analyst, reviewer |
+  | Category corrections, re-run AI categorisation | `classify` | owner, admin, analyst, reviewer |
+  | Reports, Download report, Export to Excel | `export` | owner, admin, analyst |
+  | New case, rename, close; Category management | `manage_cases`, `manage_categories` | owner, admin, analyst |
+  | Reveal account number or PAN | `reveal_sensitive` | owner, admin |
+  | Delete files or cases | `delete_data` | owner, admin |
+  | Manage access, member filter | `assign_cases`, `view_all_cases` | owner, admin |
+  | Users & Audit, AI model settings | `manage_users`, `manage_settings` | owner, admin |
+
+- **Case access.** Whoever creates a case can open it. Owners and admins see every case and choose who else may open each one, with **Manage access** on the case card (`PUT /api/cases/{id}/members`). Only members of the same workspace can be given access. A member without access does not see that the case exists: it is missing from their list, and opening it by ID returns 404.
+- **Per-member view.** On the Cases page, owners and admins can pick a member to see only the cases that member created or was given (`GET /api/cases?user_id=…`). The Users page shows each member's number of cases.
+- Removing a member from the workspace also removes their access to its cases. Demoting an admin to analyst narrows their view to their own cases at once. Deactivating a member ends their sessions.
+- **Migration `05c4a7d2e9f1`** keeps existing access. Each case's creator becomes its member, and the "Existing data" cases, which have no creator, are given to every member their workspace had at the time.
+
 ## 1. Using cases
 
 1. **Cases** is the start page (`/`). Each case card shows its case number (`CASE-000123`, unique and never reused or changed by a rename), its name and description, and counts of statements, transactions, accounts and people. It also shows the statement period, the last upload, active processing and open reviews.
@@ -31,7 +65,7 @@ These stay **workspace-wide** because they are configuration, not case data: use
 
    The **Reports** page has every report type and format, all restricted to the case.
 
-Roles: owner, admin and analyst can create, rename, close and reopen cases. Only owner and admin can delete a case. A viewer can open cases and read them.
+Roles: owner, admin and analyst can create, rename, close and reopen the cases they can see. Only owner and admin can delete a case or change who may open it. Reviewers and viewers work only in the cases they were given (see §0).
 
 ## 2. Uploading files and folders
 
@@ -101,5 +135,13 @@ Before it was applied to the running installation, the migration was run on a co
 - The database rejects a holder linking two cases, and the session scope rejects writing or reading another case's rows.
 - Folder upload covers subfolder paths and the case ID on every derived row; a re-upload gives skipped, modified and new; hidden and unsupported files are rejected; the same folder in another case is processed; a batch can be continued across requests.
 - Case CRUD covers unique numbers, name conflicts, closed cases refusing uploads, delete confirmation, audit, header validation and roles.
+
+`tests/test_case_access.py` covers:
+- every registration gets its own workspace as owner
+- workspaces never see each other's cases, even with the case ID in the header
+- analysts see only their own cases; owners and admins see all and can filter by member
+- giving and taking access, with the role limits still applying
+- member removal ending access
+- an admin's view narrowing when demoted
 
 `tests/test_migration_cases.py` covers the data-preserving migration on a scratch database.

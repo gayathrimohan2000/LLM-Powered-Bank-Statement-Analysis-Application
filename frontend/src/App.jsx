@@ -6,6 +6,7 @@ import { makeTheme } from "./theme";
 import Layout from "./components/Layout";
 import { Loading } from "./components/common";
 import ErrorBoundary from "./components/ErrorBoundary";
+import RequirePermission from "./components/RequirePermission";
 import Login from "./pages/Login";
 const Cases = lazy(() => import("./pages/Cases"));
 const Overview = lazy(() => import("./pages/Overview"));
@@ -46,20 +47,20 @@ export default function App() {
             <Route index element={<Cases />} />
             <Route element={<RequireCase />}>
               <Route path="dashboard" element={<Overview />} />
-              <Route path="upload" element={<Upload />} />
+              <Route path="upload" element={<RequirePermission perm="upload"><Upload /></RequirePermission>} />
               <Route path="statements" element={<Statements />} />
               <Route path="persons" element={<Persons />} />
               <Route path="accounts" element={<Accounts />} />
               <Route path="transactions" element={<Transactions />} />
               <Route path="categories" element={<AICategories />} />
               <Route path="insights" element={<Insights />} />
-              <Route path="review" element={<Review />} />
-              <Route path="assistant" element={<Assistant />} />
-              <Route path="reports" element={<Reports />} />
+              <Route path="review" element={<RequirePermission perm="review"><Review /></RequirePermission>} />
+              <Route path="assistant" element={<RequirePermission perm="chat"><Assistant /></RequirePermission>} />
+              <Route path="reports" element={<RequirePermission perm="export"><Reports /></RequirePermission>} />
             </Route>
-            <Route path="category-management" element={<CategoryManagement />} />
-            <Route path="settings" element={<AISettings />} />
-            <Route path="users" element={<Users />} />
+            <Route path="category-management" element={<RequirePermission perm="manage_categories"><CategoryManagement /></RequirePermission>} />
+            <Route path="settings" element={<RequirePermission perm="manage_settings"><AISettings /></RequirePermission>} />
+            <Route path="users" element={<RequirePermission perm="manage_users"><Users /></RequirePermission>} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>
         </Routes>

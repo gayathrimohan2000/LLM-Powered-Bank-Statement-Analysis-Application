@@ -16,6 +16,7 @@ import api, { errorText } from "../api/client";
 import { EmptyState, ErrorAlert, Loading, PageHeader, StatusChip, useApi } from "../components/common";
 import { setScope } from "../store";
 import { date, num } from "../utils/format";
+import { useCan } from "../utils/permissions";
 
 function EditPerson({ person, onClose, onSaved }) {
   const [form, setForm] = useState({ full_name: person.full_name || "", pan_number: "", date_of_birth: person.date_of_birth || "",
@@ -23,6 +24,8 @@ function EditPerson({ person, onClose, onSaved }) {
     verification_status: person.verification_status === "auto_verified" ? "verified" : person.verification_status });
   const [err, setErr] = useState(null);
   const [revealed, setRevealed] = useState(null);
+  const can = useCan();
+  const editable = can("review"); // analysts, reviewers, admins and owners correct personal information
   const { data: accounts } = useApi(`/persons/${person.person_id}/accounts`);
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
   const save = async () => {
@@ -44,15 +47,16 @@ function EditPerson({ person, onClose, onSaved }) {
   };
   return (
     <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
-      <DialogTitle>Personal information</DialogTitle>
+      <DialogTitle>Personal information{editable ? "" : " (read-only)"}</DialogTitle>
       <DialogContent>
         <ErrorAlert error={err} />
+        <Box component="fieldset" disabled={!editable} sx={{ border: 0, p: 0, m: 0, minWidth: 0 }}>
         <Stack spacing={2} sx={{ mt: 1 }}>
           <TextField label="Full name" value={form.full_name} onChange={set("full_name")} />
           <Stack direction="row" spacing={1} alignItems="center">
             <TextField label={`PAN (current: ${person.pan_masked || "none"})`} placeholder="Leave empty to keep" value={form.pan_number}
               onChange={set("pan_number")} sx={{ flex: 1 }} />
-            <Button size="small" onClick={reveal}>Reveal</Button>
+            {can("reveal_sensitive") && <Button size="small" onClick={reveal}>Reveal</Button>}
           </Stack>
           {revealed && <Alert severity="info">PAN: {revealed} (this access was audited)</Alert>}
           <TextField label="Date of birth" type="date" InputLabelProps={{ shrink: true }} value={form.date_of_birth} onChange={set("date_of_birth")} />
@@ -74,10 +78,11 @@ function EditPerson({ person, onClose, onSaved }) {
             {accounts?.length === 0 && <Typography variant="body2" color="text.secondary">None</Typography>}
           </Box>
         </Stack>
+        </Box>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="contained" onClick={save}>Save</Button>
+        <Button onClick={onClose}>{editable ? "Cancel" : "Close"}</Button>
+        {editable && <Button variant="contained" onClick={save}>Save</Button>}
       </DialogActions>
     </Dialog>
   );
@@ -138,7 +143,7 @@ export default function Persons() {
                   <TableCell align="right"><Chip size="small" label={p.account_count} /></TableCell>
                   <TableCell><StatusChip value={p.verification_status} /></TableCell>
                   <TableCell align="right" sx={{ whiteSpace: "nowrap" }}>
-                    <Tooltip title="Details & edit"><IconButton size="small" onClick={() => setEditing(p)}><EditIcon fontSize="small" /></IconButton></Tooltip>
+                    <Tooltip title="Details"><IconButton size="small" onClick={() => setEditing(p)}><EditIcon fontSize="small" /></IconButton></Tooltip>
                     <Tooltip title="Dashboard for this person"><IconButton size="small"
                       onClick={() => { dispatch(setScope({ view: "person", person_id: p.person_id, bank_id: "", account_id: "", statement_id: "" })); navigate("/dashboard"); }}>
                       <DashIcon fontSize="small" /></IconButton></Tooltip>

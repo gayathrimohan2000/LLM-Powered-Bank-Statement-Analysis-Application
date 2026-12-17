@@ -24,11 +24,18 @@ PERMISSIONS: dict[str, set[str]] = {
     "manage_categories": {"owner", "admin", "analyst"},
     "manage_settings": {"owner", "admin"},
     "manage_cases": {"owner", "admin", "analyst"},
+    # every case of the workspace (others: only the cases they are a member of), and deciding who may open a case
+    "view_all_cases": {"owner", "admin"},
+    "assign_cases": {"owner", "admin"},
     "manage_prompts": {"owner", "admin"},
     "manage_users": {"owner", "admin"},
     "reveal_sensitive": {"owner", "admin"},
     "delete_data": {"owner", "admin"},
 }
+
+
+def permissions_for(role: str) -> list[str]:
+    return sorted(p for p, roles in PERMISSIONS.items() if role in roles)
 
 
 @dataclass
@@ -103,9 +110,10 @@ def get_case_context(
         case_id = uuid.UUID(x_case_id)
     except ValueError:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid X-Case-ID")
+    from app.services.case_access import can_open
     case = db.get(Case, case_id)
-    if case is None or case.workspace_id != ctx.workspace_id:
-        # 404 rather than 403 so a case of another workspace is not disclosed.
+    if case is None or not can_open(db, ctx, case):
+        # 404 rather than 403, so neither a case of another workspace nor one this member was not given is disclosed.
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Case not found")
     set_case_scope(db, case_id)
     return CaseContext(user=ctx.user, workspace_id=ctx.workspace_id, role=ctx.role, ip=ctx.ip, case_id=case_id, case=case)

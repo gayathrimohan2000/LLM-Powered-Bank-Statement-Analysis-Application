@@ -23,8 +23,10 @@ class Settings(BaseSettings):
     fingerprint_key: str  # HMAC key for identity fingerprints
 
     access_token_expire_minutes: int = 480
-    # Off by default: the very first user can always register (and becomes owner); later users are added by an admin.
-    allow_registration: bool = False
+    # Anyone may register; registering always creates a NEW workspace owned by that person, never access to an existing
+    # one (people join an existing workspace only when its owner or an admin adds them). false = closed installation:
+    # only the very first user can register.
+    allow_registration: bool = True
     # Interactive API docs (/api/docs, /api/redoc, /api/openapi.json). None = on in development, off in production.
     enable_api_docs: bool | None = None
 

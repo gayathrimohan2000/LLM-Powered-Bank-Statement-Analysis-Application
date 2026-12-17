@@ -49,7 +49,7 @@ curl -s "localhost:8080/api/dashboard/summary" -H "Authorization: Bearer $TOKEN"
 
 | Endpoint | Scope | Purpose | Query parameters |
 |---|---|---|---|
-| `POST /api/auth/register` |  | Register a user. The first user of the system can always register; later ones only if ALLOW_REGISTRATION. |  |
+| `POST /api/auth/register` |  | Register: creates a new account AND a new workspace owned by it (never access to an existing workspace). The first user can always register; later ones while ALLOW_REGISTRATION is true. |  |
 | `POST /api/auth/login` |  | Sign in. After repeated failures the account (and, at a higher count, the client IP) is locked for a while. |  |
 | `GET /api/auth/me` |  | Current user, a refreshed token and their workspaces |  |
 | `POST /api/auth/change-password` |  | Change your password. Every other session of yours ends; the returned token replaces the current one. |  |
@@ -59,11 +59,12 @@ curl -s "localhost:8080/api/dashboard/summary" -H "Authorization: Bearer $TOKEN"
 
 | Endpoint | Scope | Purpose | Query parameters |
 |---|---|---|---|
-| `GET /api/cases` | W | Cases of this workspace with their record counts | `search`, `status`, `page`, `page_size` |
+| `GET /api/cases` | W | Cases the caller may see (owners and admins: all of the workspace, optionally those of one member) | `search`, `status`, `user_id`, `page`, `page_size` |
 | `POST /api/cases` | W | Create a case; it gets a unique case number |  |
 | `GET /api/cases/{case_id}` | W | Get Case |  |
 | `PATCH /api/cases/{case_id}` | W | Rename a case, change its description, or close / reopen it |  |
 | `DELETE /api/cases/{case_id}` | W | Delete a case and ALL its data (people, accounts, statements, transactions, files) | `confirm` |
+| `PUT /api/cases/{case_id}/members` | W | Owners and admins: set who may open the case (members of this workspace only; owners and admins always can) |  |
 
 ### Category management
 
@@ -178,7 +179,7 @@ curl -s "localhost:8080/api/dashboard/summary" -H "Authorization: Bearer $TOKEN"
 |---|---|---|---|
 | `POST /api/workspaces` |  | Create Workspace |  |
 | `PATCH /api/workspaces/current` | W | Rename the workspace or set its data-retention period |  |
-| `GET /api/workspaces/current/members` | W | List Members |  |
+| `GET /api/workspaces/current/members` | W | Members with their role and the number of this workspace's cases they can open as a case member |  |
 | `POST /api/workspaces/current/members` | W | Add a user to the workspace (creates the account if the email is new) |  |
 | `PATCH /api/workspaces/current/members/{member_id}` | W | Update Member |  |
 | `DELETE /api/workspaces/current/members/{member_id}` | W | Remove Member |  |

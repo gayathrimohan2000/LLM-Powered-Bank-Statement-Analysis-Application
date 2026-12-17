@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict Yjc7AT3wlhBFkp5XWfdivMhJyL3dDMYqH5ezfEpK8yn1LtsgljKgQnRiHBzhrrp
+\restrict JSrF5PoWxp8phaeBkSScMYbdxVcJp9nNEglQlQA88TV8vmr1l3Vh5KXwxNhKgJd
 
 -- Dumped from database version 16.16
 -- Dumped by pg_dump version 16.16
@@ -191,6 +191,18 @@ CREATE TABLE public.banks (
     bank_name character varying(255) NOT NULL,
     normalized_name character varying(255) NOT NULL,
     bank_code character varying(50),
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: case_members; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.case_members (
+    case_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    added_by uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
@@ -733,6 +745,14 @@ ALTER TABLE ONLY public.banks
 
 
 --
+-- Name: case_members pk_case_members; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.case_members
+    ADD CONSTRAINT pk_case_members PRIMARY KEY (case_id, user_id);
+
+
+--
 -- Name: cases pk_cases; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1247,6 +1267,20 @@ CREATE INDEX ix_bank_statements_file_id ON public.bank_statements USING btree (f
 --
 
 CREATE INDEX ix_bank_statements_workspace_id ON public.bank_statements USING btree (workspace_id);
+
+
+--
+-- Name: ix_case_members_added_by; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_case_members_added_by ON public.case_members USING btree (added_by);
+
+
+--
+-- Name: ix_case_members_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_case_members_user_id ON public.case_members USING btree (user_id);
 
 
 --
@@ -1900,6 +1934,30 @@ ALTER TABLE ONLY public.classification_cache
 
 
 --
+-- Name: case_members fk_case_members_added_by_users; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.case_members
+    ADD CONSTRAINT fk_case_members_added_by_users FOREIGN KEY (added_by) REFERENCES public.users(user_id) ON DELETE SET NULL;
+
+
+--
+-- Name: case_members fk_case_members_case_id_cases; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.case_members
+    ADD CONSTRAINT fk_case_members_case_id_cases FOREIGN KEY (case_id) REFERENCES public.cases(case_id) ON DELETE CASCADE;
+
+
+--
+-- Name: case_members fk_case_members_user_id_users; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.case_members
+    ADD CONSTRAINT fk_case_members_user_id_users FOREIGN KEY (user_id) REFERENCES public.users(user_id) ON DELETE CASCADE;
+
+
+--
 -- Name: cases fk_cases_created_by_users; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2527,5 +2585,5 @@ ALTER TABLE ONLY public.workspaces
 -- PostgreSQL database dump complete
 --
 
-\unrestrict Yjc7AT3wlhBFkp5XWfdivMhJyL3dDMYqH5ezfEpK8yn1LtsgljKgQnRiHBzhrrp
+\unrestrict JSrF5PoWxp8phaeBkSScMYbdxVcJp9nNEglQlQA88TV8vmr1l3Vh5KXwxNhKgJd
 

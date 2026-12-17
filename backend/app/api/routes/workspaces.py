@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.deps import WorkspaceContext, get_current_user, require
 from app.core.security import hash_password
 from app.db.session import get_db
-from app.models import User, Workspace, WorkspaceMember
+from app.models import Case, CaseMember, User, Workspace, WorkspaceMember
 from app.schemas.api import MemberCreate, MemberOut, MemberUpdate, WorkspaceCreate, WorkspaceOut, WorkspaceUpdate
 from app.services import audit
 from app.services.seed import seed_workspace
@@ -39,16 +39,19 @@ def update_workspace(body: WorkspaceUpdate, ctx: WorkspaceContext = Depends(requ
     return WorkspaceOut(workspace_id=ws.workspace_id, name=ws.name, role=ctx.role, retention_days=ws.retention_days)
 
 
-def _member_out(m: WorkspaceMember, u: User) -> MemberOut:
+def _member_out(m: WorkspaceMember, u: User, case_count: int = 0) -> MemberOut:
     return MemberOut(member_id=m.member_id, user_id=u.user_id, email=u.email, full_name=u.full_name, role=m.role,
-                     is_active=u.is_active, created_at=m.created_at)
+                     is_active=u.is_active, created_at=m.created_at, case_count=case_count)
 
 
-@router.get("/current/members", response_model=list[MemberOut])
+@router.get("/current/members", response_model=list[MemberOut],
+            summary="Members with their role and the number of this workspace's cases they can open as a case member")
 def list_members(ctx: WorkspaceContext = Depends(require("manage_users")), db: Session = Depends(get_db)):
     rows = db.execute(select(WorkspaceMember, User).join(User, User.user_id == WorkspaceMember.user_id)
                       .where(WorkspaceMember.workspace_id == ctx.workspace_id).order_by(User.full_name))
-    return [_member_out(m, u) for m, u in rows]
+    counts = dict(db.execute(select(CaseMember.user_id, func.count()).join(Case, Case.case_id == CaseMember.case_id)
+                             .where(Case.workspace_id == ctx.workspace_id).group_by(CaseMember.user_id)).all())
+    return [_member_out(m, u, counts.get(u.user_id, 0)) for m, u in rows]
 
 
 @router.post("/current/members", response_model=MemberOut, status_code=201,
@@ -114,5 +117,9 @@ def remove_member(member_id: uuid.UUID, ctx: WorkspaceContext = Depends(require(
     if m.role == "owner" and ctx.role != "owner":
         raise HTTPException(403, "Only an owner can remove an owner")
     audit.log_ctx(db, ctx, "member.remove", entity_type="user", entity_id=m.user_id, before={"role": m.role})
+    # their access to this workspace's cases ends with the membership (cases of other workspaces are untouched)
+    db.execute(CaseMember.__table__.delete().where(
+        CaseMember.user_id == m.user_id,
+        CaseMember.case_id.in_(select(Case.case_id).where(Case.workspace_id == ctx.workspace_id))))
     db.delete(m)
     db.commit()

@@ -31,7 +31,8 @@ import SwitchIcon from "@mui/icons-material/UnfoldMoreRounded";
 import CheckIcon from "@mui/icons-material/CheckRounded";
 import { useDispatch, useSelector } from "react-redux";
 import api from "../api/client";
-import { caseInfo, closeCase, dataChanged, logout, openCase, switchWorkspace, toggleMode, toggleSidebar } from "../store";
+import { caseInfo, closeCase, dataChanged, loggedIn, logout, openCase, switchWorkspace, toggleMode, toggleSidebar } from "../store";
+import { ROLE_LABEL, useCan } from "../utils/permissions";
 import { BRAND } from "../theme";
 import { Loading, useApi } from "./common";
 import AccountDialog from "./AccountDialog";
@@ -39,15 +40,21 @@ import ErrorBoundary from "./ErrorBoundary";
 import KeyIcon from "@mui/icons-material/KeyRounded";
 
 // Case pages (everything but Cases and Settings) work on the open case only, and are listed only while a case is open.
+// [path, label, icon, permission]: an item is shown only to roles that hold the permission (PAGE_PERMISSION guards the
+// route as well, and the server enforces it on every request).
 export const NAV_GROUPS = [
-  { label: "Cases", items: [["/", "All cases", CasesIcon]] },
-  { label: "Case", needsCase: true, items: [["/dashboard", "Case dashboard", DashboardIcon], ["/insights", "AI Insights", InsightsIcon], ["/assistant", "AI Assistant", ChatIcon]] },
-  { label: "Data", needsCase: true, items: [["/upload", "Upload", UploadIcon], ["/statements", "Statements", FolderIcon], ["/transactions", "Transactions", ListIcon],
-    ["/accounts", "Bank Accounts", BankIcon], ["/persons", "People", PersonIcon]] },
-  { label: "Analysis", needsCase: true, items: [["/categories", "AI Categories", CategoryIcon], ["/review", "Manual Review", ReviewIcon], ["/reports", "Reports", ReportIcon]] },
-  { label: "Settings", items: [["/category-management", "Categories", TuneIcon], ["/settings", "AI Model", SettingsIcon], ["/users", "Users & Audit", UsersIcon]] },
+  { label: "Cases", items: [["/", "All cases", CasesIcon, "view"]] },
+  { label: "Case", needsCase: true, items: [["/dashboard", "Case dashboard", DashboardIcon, "view"], ["/insights", "AI Insights", InsightsIcon, "view"],
+    ["/assistant", "AI Assistant", ChatIcon, "chat"]] },
+  { label: "Data", needsCase: true, items: [["/upload", "Upload", UploadIcon, "upload"], ["/statements", "Statements", FolderIcon, "view"],
+    ["/transactions", "Transactions", ListIcon, "view"], ["/accounts", "Bank Accounts", BankIcon, "view"], ["/persons", "People", PersonIcon, "view"]] },
+  { label: "Analysis", needsCase: true, items: [["/categories", "AI Categories", CategoryIcon, "view"], ["/review", "Manual Review", ReviewIcon, "review"],
+    ["/reports", "Reports", ReportIcon, "export"]] },
+  { label: "Settings", items: [["/category-management", "Categories", TuneIcon, "manage_categories"], ["/settings", "AI Model", SettingsIcon, "manage_settings"],
+    ["/users", "Users & Audit", UsersIcon, "manage_users"]] },
 ];
 export const NAV = NAV_GROUPS.flatMap((g) => g.items);
+export const PAGE_PERMISSION = Object.fromEntries(NAV.map(([to, , , perm]) => [to, perm]));
 const WIDE = 260;
 const NARROW = 76;
 
@@ -72,7 +79,10 @@ function SidebarContent({ open, pending, onNavigate }) {
   const { pathname } = useLocation();
   const activeJobs = useSelector((s) => s.ui.activeJobs);
   const { caseId, info } = useSelector((s) => s.case);
-  const groups = NAV_GROUPS.filter((g) => !g.needsCase || caseId);
+  const can = useCan();
+  const groups = NAV_GROUPS.filter((g) => !g.needsCase || caseId)
+    .map((g) => ({ ...g, items: g.items.filter(([, , , perm]) => can(perm)) }))
+    .filter((g) => g.items.length);
   return (
     <Box sx={{ height: "100%", display: "flex", flexDirection: "column", background: BRAND.sidebar, color: "#cbd5e1" }}>
       <Brand open={open} />
@@ -148,7 +158,29 @@ export default function Layout() {
   const [caseMenu, setCaseMenu] = useState(null);
   const [account, setAccount] = useState(false);
   const { caseId, info } = useSelector((s) => s.case);
-  const { data: reviewStats } = useApi(caseId ? "/review/stats" : null, null, { interval: 30000, enabled: !!caseId });
+  const can = useCan();
+  const { data: reviewStats } = useApi(caseId && can("review") ? "/review/stats" : null, null, { interval: 30000, enabled: !!caseId && can("review") });
+  // Keep role and permissions current: an admin may change this user's role, or remove them from the workspace,
+  // while they are signed in. Refresh on load, every 2 minutes and when the tab regains focus (also renews the token).
+  useEffect(() => {
+    let alive = true;
+    const refresh = async () => {
+      try {
+        const r = await api.get("/auth/me");
+        if (!alive) return;
+        const stillMember = r.data.workspaces.some((w) => w.workspace_id === workspaceId);
+        dispatch(loggedIn(r.data));
+        if (!stillMember) {
+          dispatch(closeCase());
+          navigate("/");
+        }
+      } catch { /* 401 signs out through the API client; anything else: retry later */ }
+    };
+    refresh();
+    const t = setInterval(refresh, 120000);
+    window.addEventListener("focus", refresh);
+    return () => { alive = false; clearInterval(t); window.removeEventListener("focus", refresh); };
+  }, [dispatch, workspaceId]); // eslint-disable-line react-hooks/exhaustive-deps
   const caseList = useApi(caseMenu ? "/cases" : null, { page_size: 20, status: "open" }, { enabled: !!caseMenu, live: false });
   // The open case may have been renamed, closed or deleted elsewhere: refresh its name, or leave it if it is gone.
   useEffect(() => {
@@ -246,7 +278,7 @@ export default function Layout() {
               </MenuItem>
             )}
           </Menu>
-          <Select size="small" value={workspaceId || ""} renderValue={() => ws?.name || "Workspace"}
+          <Select size="small" value={workspaceId || ""} renderValue={() => (ws ? `${ws.name} · ${ROLE_LABEL[ws.role] || ws.role}` : "Workspace")}
             onChange={(e) => { dispatch(switchWorkspace(e.target.value)); window.location.reload(); }}
             startAdornment={<WorkspaceIcon sx={{ fontSize: 18, mr: 1, color: "text.secondary" }} />}
             sx={{ minWidth: 170, display: { xs: "none", sm: "flex" }, "& .MuiSelect-select": { py: 0.9, fontWeight: 600, fontSize: 14 } }}>
@@ -257,7 +289,7 @@ export default function Layout() {
             ))}
           </Select>
           <Tooltip title={pending ? `${pending} items need review` : "Nothing to review"}>
-            <IconButton disabled={!caseId} onClick={() => navigate("/review")}><Badge color="warning" badgeContent={pending} max={99}><BellIcon /></Badge></IconButton>
+            <IconButton disabled={!caseId || !can("review")} onClick={() => navigate("/review")}><Badge color="warning" badgeContent={pending} max={99}><BellIcon /></Badge></IconButton>
           </Tooltip>
           <Tooltip title={mode === "light" ? "Dark mode" : "Light mode"}>
             <IconButton onClick={() => dispatch(toggleMode())}>{mode === "light" ? <DarkIcon /> : <LightIcon />}</IconButton>
@@ -270,7 +302,7 @@ export default function Layout() {
             <Box sx={{ px: 2, py: 1.25 }}>
               <Typography fontWeight={650}>{user?.full_name}</Typography>
               <Typography variant="body2" color="text.secondary" noWrap>{user?.email}</Typography>
-              <Typography variant="caption" color="text.secondary">{ws?.name} · {ws?.role}</Typography>
+              <Typography variant="caption" color="text.secondary">{ws?.name} · your role: <b>{ROLE_LABEL[ws?.role] || ws?.role}</b></Typography>
             </Box>
             <Divider />
             {workspaces.length > 1 && (
@@ -286,8 +318,12 @@ export default function Layout() {
               </Box>
             )}
             <MenuItem onClick={() => { setMenu(null); setAccount(true); }}><ListItemIcon><KeyIcon fontSize="small" /></ListItemIcon>Password & sessions</MenuItem>
-            <MenuItem onClick={() => { setMenu(null); navigate("/users"); }}><ListItemIcon><UsersIcon fontSize="small" /></ListItemIcon>Users & audit</MenuItem>
-            <MenuItem onClick={() => { setMenu(null); navigate("/settings"); }}><ListItemIcon><SettingsIcon fontSize="small" /></ListItemIcon>AI model</MenuItem>
+            {can("manage_users") && (
+              <MenuItem onClick={() => { setMenu(null); navigate("/users"); }}><ListItemIcon><UsersIcon fontSize="small" /></ListItemIcon>Users & audit</MenuItem>
+            )}
+            {can("manage_settings") && (
+              <MenuItem onClick={() => { setMenu(null); navigate("/settings"); }}><ListItemIcon><SettingsIcon fontSize="small" /></ListItemIcon>AI model</MenuItem>
+            )}
             <Divider />
             <MenuItem onClick={() => dispatch(logout())}><ListItemIcon><LogoutIcon fontSize="small" /></ListItemIcon>Sign out</MenuItem>
           </Menu>

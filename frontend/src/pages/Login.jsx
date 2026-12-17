@@ -111,7 +111,10 @@ export default function Login() {
                     <IconButton size="small" onClick={() => setShow(!show)} aria-label="show password">{show ? <VisibilityOff /> : <Visibility />}</IconButton>
                   </InputAdornment>
                 ) }} />
-              {tab === "register" && <TextField label="Workspace name" required value={form.workspace_name} onChange={set("workspace_name")} />}
+              {tab === "register" && (
+                <TextField label="Workspace name" required value={form.workspace_name} onChange={set("workspace_name")}
+                  helperText="Creates a new, private workspace with you as its owner. To join an existing workspace, ask its owner or an admin to add you." />
+              )}
               {error && <Alert severity="error">{error}</Alert>}
               <Button type="submit" variant="contained" size="large" disabled={busy} sx={{ py: 1.4 }}>
                 {busy ? "Please wait…" : tab === "login" ? "Sign in" : "Create account"}

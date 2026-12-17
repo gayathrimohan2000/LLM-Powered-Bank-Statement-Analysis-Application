@@ -30,6 +30,7 @@ import { EmptyState, ErrorAlert, Loading, PageHeader, StatusChip, useApi } from 
 import { scopeParams, setScope } from "../store";
 import { SERIES, SURFACE, TEXT } from "../theme";
 import { compact, date, money, num } from "../utils/format";
+import { useCan } from "../utils/permissions";
 
 const n = (v) => Number(v || 0);
 const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
@@ -126,19 +127,20 @@ function MoneyKpis({ m, monthly, chartCur, mode }) {
 }
 
 function CountStrip({ k, navigate }) {
+  const canReview = useCan()("review");
   const items = [
     ["Bank accounts", num(k.bank_accounts), <BankIcon key="i" fontSize="small" />, "/accounts"],
     ["Statements", num(k.statements), <StatementIcon key="i" fontSize="small" />, "/statements"],
     ["People", num(k.individuals), <PeopleIcon key="i" fontSize="small" />, "/persons"],
     ["Transactions", num(k.transactions), <TxnIcon key="i" fontSize="small" />, "/transactions"],
     ["AI-categorised", `${pct(k.ai_categorized, k.transactions)}%`, <AiIcon key="i" fontSize="small" />, "/categories"],
-    ["Pending reviews", num(k.pending_reviews), <ReviewIcon key="i" fontSize="small" />, "/review"],
+    ["Pending reviews", num(k.pending_reviews), <ReviewIcon key="i" fontSize="small" />, canReview ? "/review" : null],
   ];
   return (
     <Paper sx={{ mt: 2, display: "grid", gridTemplateColumns: { xs: "repeat(2, 1fr)", sm: "repeat(3, 1fr)", lg: "repeat(6, 1fr)" }, overflow: "hidden" }}>
       {items.map(([l, v, icon, to], i) => (
-        <Box key={l} onClick={() => navigate(to)} sx={{ px: 2, py: 1.25, cursor: "pointer", borderLeft: { lg: i ? 1 : 0 }, borderColor: { lg: "divider" },
-          "&:hover": { bgcolor: "action.hover" }, transition: "background .15s" }}>
+        <Box key={l} onClick={() => to && navigate(to)} sx={{ px: 2, py: 1.25, cursor: to ? "pointer" : "default", borderLeft: { lg: i ? 1 : 0 }, borderColor: { lg: "divider" },
+          "&:hover": to ? { bgcolor: "action.hover" } : {}, transition: "background .15s" }}>
           <Stack direction="row" spacing={1} alignItems="center"
             sx={{ color: l === "Pending reviews" && k.pending_reviews ? "warning.main" : "text.secondary" }}>
             {icon}<Typography variant="caption" fontWeight={600}>{l}</Typography>
@@ -233,13 +235,14 @@ function RankList({ items, cur, color, empty = "Nothing to show" }) {
 }
 
 function CoverageCard({ cov, mode, navigate }) {
+  const canReview = useCan()("review");
   const total = Object.values(cov).reduce((a, b) => a + b, 0);
   const rows = [["AI — confident", cov.ai_confident, SERIES[mode][0]], ["Manually verified", cov.manually_verified, SERIES[mode][2]],
     ["Needs review", cov.needs_review, SERIES[mode][3]], ["Not categorised", cov.not_categorised, TEXT[mode].secondary]];
   const done = pct(cov.ai_confident + cov.manually_verified, total);
   return (
     <CardFrame title="Categorisation status" subtitle={`${num(total)} transactions in view`}
-      action={cov.needs_review > 0 && <Button size="small" endIcon={<ArrowIcon />} onClick={() => navigate("/review")}>Review</Button>}>
+      action={canReview && cov.needs_review > 0 && <Button size="small" endIcon={<ArrowIcon />} onClick={() => navigate("/review")}>Review</Button>}>
       <Stack direction="row" alignItems="baseline" spacing={1}>
         <Typography sx={{ fontSize: 34, fontWeight: 800, letterSpacing: "-0.03em" }}>{done}%</Typography>
         <Typography variant="body2" color="text.secondary">categorised and ready</Typography>
@@ -392,6 +395,8 @@ export default function Overview() {
   const { data, error, loading } = useApi("/dashboard/summary", params);
   const k = data?.kpis;
   const info = useSelector((s) => s.case.info);
+  const can = useCan();
+  const canUpload = can("upload") && info?.status !== "closed";
   const [busy, setBusy] = useState(false);
   const [dlError, setDlError] = useState(null);
   const report = async () => {
@@ -415,8 +420,8 @@ export default function Overview() {
         </>}
         actions={<>
           <Button startIcon={<CasesIcon />} onClick={() => navigate("/")}>All cases</Button>
-          <Button variant="outlined" startIcon={<DownloadIcon />} disabled={busy || !k?.transactions} onClick={report}>Download report</Button>
-          <Button variant="contained" startIcon={<UploadIcon />} onClick={() => navigate("/upload")}>Upload statements</Button>
+          {can("export") && <Button variant="outlined" startIcon={<DownloadIcon />} disabled={busy || !k?.transactions} onClick={report}>Download report</Button>}
+          {canUpload && <Button variant="contained" startIcon={<UploadIcon />} onClick={() => navigate("/upload")}>Upload statements</Button>}
         </>} />
       <ErrorAlert error={dlError} />
     </>
@@ -433,8 +438,10 @@ export default function Overview() {
     return (
       <>{header}
         <EmptyState title="No statements yet" icon={<UploadIcon fontSize="large" />}>
-          Upload this case's bank statements (PDF, Excel, CSV, XML, text or scans) — single files or a whole folder — to build its dashboard.
-          <Box sx={{ mt: 2 }}><Button variant="contained" startIcon={<UploadIcon />} onClick={() => navigate("/upload")}>Upload statements</Button></Box>
+          {canUpload ? <>
+            Upload this case's bank statements (PDF, Excel, CSV, XML, text or scans) — single files or a whole folder — to build its dashboard.
+            <Box sx={{ mt: 2 }}><Button variant="contained" startIcon={<UploadIcon />} onClick={() => navigate("/upload")}>Upload statements</Button></Box>
+          </> : "Nothing has been uploaded to this case yet. An analyst, admin or owner can add its bank statements."}
         </EmptyState>
       </>
     );

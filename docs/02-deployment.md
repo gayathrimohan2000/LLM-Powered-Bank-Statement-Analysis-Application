@@ -31,7 +31,7 @@ All ports are bound to `127.0.0.1`, so the application can only be reached from 
 | `DEFAULT_LLM_MODEL` | `qwen2.5:7b` | Initial model for new workspaces; change later in AI settings |
 | `LLM_TIMEOUT_SECONDS` | 300 | Default request timeout; also set per workspace |
 | `MAX_UPLOAD_MB` | 25 | Per file. nginx allows a 520 MB request so that 20 files fit in one upload |
-| `ALLOW_REGISTRATION` | false | The first user can always register. Keep `false` afterwards; an admin adds users under **Users & Audit** |
+| `ALLOW_REGISTRATION` | true | Anyone can register, and each registration creates a new, separate workspace owned by that person. People join an existing workspace only when its owner or an admin adds them. Set `false` for a closed installation, where only the first user can register |
 | `ENABLE_API_DOCS` | empty | Empty = interactive docs at `/api/docs` on in development, off in production. `true` turns them on |
 | `API_WORKERS` | 2 | API processes |
 | `LOGIN_MAX_FAILURES_PER_ACCOUNT` / `LOGIN_LOCKOUT_MINUTES` | 5 / 15 | After this many failed sign-ins an account is locked for this long (counted in Redis; a client IP is locked after 30) |
@@ -141,7 +141,7 @@ To deploy on an air-gapped machine:
 
 - [ ] `.env` generated with fresh secrets (`scripts/generate_env.py`), readable only by the deploying user, and a copy stored securely elsewhere
 - [ ] `ENVIRONMENT=production` (the backend then refuses weak keys and hides the API docs)
-- [ ] `ALLOW_REGISTRATION=false`; users are added by an admin
+- [ ] `ALLOW_REGISTRATION` chosen deliberately: `true` lets anyone create their own separate workspace; `false` closes registration after the first user
 - [ ] For network access, HTTPS (§3a) with a valid certificate; database, API, Redis and Ollama ports not exposed
 - [ ] Ollama reachable only from the stack. It has no authentication of its own
 - [ ] `backup` service running; `BACKUP_DIR` copied off the machine; a restore tested

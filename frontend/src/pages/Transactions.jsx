@@ -15,6 +15,7 @@ import { Amount, BankCell, CategoryTag, Confidence, DirectionIcon, SearchField, 
 import { EmptyState, ErrorAlert, Loading, PageHeader, useApi } from "../components/common";
 import { scopeParams } from "../store";
 import { date, money, num } from "../utils/format";
+import { useCan } from "../utils/permissions";
 
 function SortHead({ id, label, sort, setSort, align, width }) {
   return (
@@ -27,6 +28,8 @@ function SortHead({ id, label, sort, setSort, align, width }) {
 
 export default function Transactions() {
   const scope = useSelector((s) => s.scope);
+  const can = useCan();
+  const canClassify = can("classify");
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(50);
   const [sort, setSort] = useState({ by: "date", order: "desc" });
@@ -66,7 +69,7 @@ export default function Transactions() {
   return (
     <>
       <PageHeader icon={<PageIcon />} title="Transactions" subtitle="Every transaction from every statement in view. Click a row for its source rows and history."
-        actions={<Button variant="outlined" startIcon={<DownloadIcon />}
+        actions={can("export") && <Button variant="outlined" startIcon={<DownloadIcon />}
           onClick={() => download("/reports/export", { report_type: "transactions", format: "xlsx", ...params }).catch((e) => setMsg({ type: "error", text: errorText(e) }))}>
           Export to Excel</Button>} />
       <ScopeBar />
@@ -93,7 +96,7 @@ export default function Transactions() {
           <TablePagination component="div" count={data?.total || 0} page={page} rowsPerPage={pageSize} rowsPerPageOptions={[25, 50, 100, 250]}
             onPageChange={(_e, p) => setPage(p)} onRowsPerPageChange={(e) => { setPageSize(+e.target.value); setPage(0); }} />
         )}>
-        {selected.length > 0 && (
+        {canClassify && selected.length > 0 && (
           <Stack direction="row" spacing={2} alignItems="center" sx={{ px: 2, py: 1, bgcolor: "action.selected" }}>
             <Typography variant="body2" fontWeight={600}>{selected.length} selected</Typography>
             <Button size="small" variant="contained" startIcon={<AiIcon />} onClick={reclassify}>Re-run AI categorisation</Button>
@@ -104,10 +107,12 @@ export default function Transactions() {
           <Table size="small" stickyHeader sx={{ minWidth: 1000, tableLayout: "fixed" }}>
             <TableHead>
               <TableRow>
-                <TableCell padding="checkbox" sx={{ width: 48 }}>
-                  <Checkbox size="small" checked={allChecked} indeterminate={!allChecked && items.some((t) => selected.includes(t.transaction_id))}
-                    onChange={() => setSelected(allChecked ? [] : items.map((t) => t.transaction_id))} />
-                </TableCell>
+                {canClassify && (
+                  <TableCell padding="checkbox" sx={{ width: 48 }}>
+                    <Checkbox size="small" checked={allChecked} indeterminate={!allChecked && items.some((t) => selected.includes(t.transaction_id))}
+                      onChange={() => setSelected(allChecked ? [] : items.map((t) => t.transaction_id))} />
+                  </TableCell>
+                )}
                 <SortHead id="date" label="Date" sort={sort} setSort={setSort} width={116} />
                 <SortHead id="description" label="Transaction" sort={sort} setSort={setSort} />
                 <TableCell sx={{ width: 175 }}>Account</TableCell>
@@ -120,9 +125,11 @@ export default function Transactions() {
             <TableBody>
               {items.map((t) => (
                 <TableRow key={t.transaction_id} hover selected={selected.includes(t.transaction_id)} sx={{ cursor: "pointer" }} onClick={() => setOpenId(t.transaction_id)}>
-                  <TableCell padding="checkbox" onClick={(e) => e.stopPropagation()}>
-                    <Checkbox size="small" checked={selected.includes(t.transaction_id)} onChange={() => toggle(t.transaction_id)} />
-                  </TableCell>
+                  {canClassify && (
+                    <TableCell padding="checkbox" onClick={(e) => e.stopPropagation()}>
+                      <Checkbox size="small" checked={selected.includes(t.transaction_id)} onChange={() => toggle(t.transaction_id)} />
+                    </TableCell>
+                  )}
                   <TableCell sx={{ whiteSpace: "nowrap", color: "text.secondary" }}>{date(t.transaction_date)}</TableCell>
                   <TableCell>
                     <Stack direction="row" spacing={1.25} alignItems="center" sx={{ minWidth: 0 }}>

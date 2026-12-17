@@ -14,6 +14,7 @@ import api, { errorText } from "../api/client";
 import { EmptyState, ErrorAlert, Loading, PageHeader, StatusChip, useApi } from "../components/common";
 import { setScope } from "../store";
 import { num } from "../utils/format";
+import { useCan } from "../utils/permissions";
 
 function AccountDialog({ account, onClose, onSaved }) {
   const [acc, setAcc] = useState(account);
@@ -22,6 +23,8 @@ function AccountDialog({ account, onClose, onSaved }) {
     verification_status: account.verification_status === "auto_verified" ? "verified" : account.verification_status });
   const [holder, setHolder] = useState({ person_id: "", ownership_type: "joint" });
   const [err, setErr] = useState(null);
+  const can = useCan();
+  const editable = can("review");
   const [revealed, setRevealed] = useState(null);
   const { data: opts } = useApi("/dashboard/options");
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
@@ -45,12 +48,13 @@ function AccountDialog({ account, onClose, onSaved }) {
         <Stack spacing={2} sx={{ mt: 1 }}>
           <Stack direction="row" spacing={1} alignItems="center">
             <Typography variant="body2" sx={{ flex: 1 }}>IFSC {acc.ifsc_code || "—"} · {acc.statement_count} statements · {num(acc.transaction_count)} transactions</Typography>
-            <Button size="small" onClick={() => call(async () => {
+            {can("reveal_sensitive") && <Button size="small" onClick={() => call(async () => {
               const r = await api.post(`/accounts/${acc.account_id}/reveal`);
               setRevealed(r.data.account_number || "Not available");
-            })}>Reveal number</Button>
+            })}>Reveal number</Button>}
           </Stack>
           {revealed && <Alert severity="info">Account number: {revealed} (this access was audited)</Alert>}
+          <Box component="fieldset" disabled={!editable} sx={{ border: 0, p: 0, m: 0, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
           <Stack direction="row" spacing={1}>
             <TextField label="Account type" value={form.account_type} onChange={set("account_type")} sx={{ flex: 1 }} />
             <TextField label="Currency" value={form.currency} onChange={set("currency")} sx={{ width: 110 }} inputProps={{ maxLength: 3 }} />
@@ -62,18 +66,21 @@ function AccountDialog({ account, onClose, onSaved }) {
           <TextField select label="Verification" value={form.verification_status} onChange={set("verification_status")}>
             {["verified", "pending_review", "rejected"].map((v) => <MenuItem key={v} value={v}>{v.replace("_", " ")}</MenuItem>)}
           </TextField>
+          </Box>
           <Box>
             <Typography variant="subtitle2" gutterBottom>Account holders</Typography>
             {acc.holders.map((h) => (
               <Stack key={h.holder_id} direction="row" alignItems="center" spacing={1}>
                 <Typography variant="body2" sx={{ flex: 1 }}>{h.full_name || "Unnamed"} · {h.ownership_type}</Typography>
                 <StatusChip value={h.verification_status} />
-                <IconButton size="small" aria-label="remove holder" onClick={() => call(() => api.delete(`/accounts/${acc.account_id}/holders/${h.holder_id}`))}>
-                  <CloseIcon fontSize="small" />
-                </IconButton>
+                {editable && (
+                  <IconButton size="small" aria-label="remove holder" onClick={() => call(() => api.delete(`/accounts/${acc.account_id}/holders/${h.holder_id}`))}>
+                    <CloseIcon fontSize="small" />
+                  </IconButton>
+                )}
               </Stack>
             ))}
-            <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+            {editable && <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
               <TextField select size="small" label="Add holder" value={holder.person_id} sx={{ flex: 1 }}
                 onChange={(e) => setHolder({ ...holder, person_id: e.target.value })}>
                 {(opts?.persons || []).map((p) => <MenuItem key={p.id} value={p.id}>{p.label}</MenuItem>)}
@@ -82,16 +89,16 @@ function AccountDialog({ account, onClose, onSaved }) {
                 <MenuItem value="primary">primary</MenuItem><MenuItem value="joint">joint</MenuItem>
               </TextField>
               <Button disabled={!holder.person_id} onClick={() => call(() => api.post(`/accounts/${acc.account_id}/holders`, holder))}>Add</Button>
-            </Stack>
+            </Stack>}
           </Box>
         </Stack>
       </DialogContent>
       <DialogActions>
         <Button onClick={() => onSaved()}>Close</Button>
-        <Button variant="contained" onClick={async () => {
+        {editable && <Button variant="contained" onClick={async () => {
           const body = Object.fromEntries(Object.entries(form).map(([k, v]) => [k, v === "" ? null : v]));
           if (await call(() => api.patch(`/accounts/${acc.account_id}`, body))) onSaved();
-        }}>Save</Button>
+        }}>Save</Button>}
       </DialogActions>
     </Dialog>
   );

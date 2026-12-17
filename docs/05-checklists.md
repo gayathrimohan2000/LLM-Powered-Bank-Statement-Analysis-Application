@@ -98,7 +98,15 @@ Status as of 2026-12-16. ✅ means implemented and covered by an automated test 
 - ✅ Error boundary and lazy-loaded pages (main bundle 199 kB → 39 kB)
 - ✅ CI workflow; generated API reference ([03-api.md](03-api.md))
 
-## 2. Automated test checklist (`pytest tests` → 106 passed, 27 live-model tests skipped)
+### Phase 13: per-user case access
+- ✅ Registration creates a new workspace owned by the registrant; workspaces never share cases
+- ✅ `case_members` (migration `05c4a7d2e9f1`, existing access preserved): owners and admins see all cases; others see only cases they created or were given
+- ✅ Manage access on the case card; per-member case filter for owners and admins; member case counts and a role table on the Users page
+- ✅ Access checked by the `X-Case-ID` dependency, so every case endpoint follows it; removing or demoting a member takes effect at once
+- ✅ Menus, pages and buttons follow the role: `/auth/me` returns `permissions` per workspace; hidden menu items, "Not available for your role" on guarded pages, role re-read every 2 minutes and on focus
+- ✅ Tests: `test_case_access.py` (7)
+
+## 2. Automated test checklist (`pytest tests` → 113 passed, 27 live-model tests skipped)
 
 | Area | Tests |
 |---|---|
@@ -124,6 +132,7 @@ Status as of 2026-12-16. ✅ means implemented and covered by an automated test 
 | Case isolation: identical statements in two cases, cross-case 404s, case deletion, in-case duplicates, database-level link rejection | `test_cases.py` |
 | Folder upload: subfolders, skipped / modified / new on re-upload, another case processed independently | `test_cases.py` |
 | Case migration keeps existing data | `test_migration_cases.py` |
+| Per-user case access, workspace separation, member removal and demotion | `test_case_access.py` |
 | Production configuration, sign-in lockout, session revocation, token forgery, headers | `test_security.py` |
 | RBAC (viewer cannot upload or export) | `test_16` |
 | Invalid LLM output → failed file → retry recovers, idempotently | `test_17` |
@@ -138,6 +147,7 @@ The pipeline tests use the deterministic, test-only `FakeLLM`. They prove the sy
 ## 3. Manual UI acceptance checklist
 
 - [ ] Register, log in and switch the light/dark theme
+- [ ] Access: register two users (two separate workspaces, each sees only its own cases); as owner add an analyst and a viewer; the analyst creates a case the viewer cannot see; give the viewer access (Manage access) and confirm they can read but not upload; filter Cases by member
 - [ ] Cases: create two cases; upload the same statement into both; each dashboard shows only its own data; rename, close (upload refused), reopen and delete one (typed case number); the other is unchanged
 - [ ] Upload a folder with subfolders; upload it again (all unchanged files skipped); change one file and add one, then upload again (one modified, one new)
 - [ ] Upload all samples at once; watch per-file progress; the duplicate is flagged

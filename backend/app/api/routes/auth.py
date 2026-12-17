@@ -38,7 +38,8 @@ def workspaces_for(db: Session, user: User) -> list[WorkspaceOut]:
 
 
 @router.post("/register", response_model=TokenOut, status_code=201,
-             summary="Register a user. The first user of the system can always register; later ones only if ALLOW_REGISTRATION.")
+             summary="Register: creates a new account AND a new workspace owned by it (never access to an existing workspace). "
+                     "The first user can always register; later ones while ALLOW_REGISTRATION is true.")
 def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
     first = db.scalar(select(func.count()).select_from(User)) == 0
     if not first and not get_settings().allow_registration:

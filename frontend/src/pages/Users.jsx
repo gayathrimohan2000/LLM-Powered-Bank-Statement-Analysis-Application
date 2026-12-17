@@ -12,10 +12,54 @@ import { datetime, label } from "../utils/format";
 
 const ROLES = ["owner", "admin", "analyst", "reviewer", "viewer"];
 const ROLE_HELP = {
-  owner: "Full access", admin: "Full access: users, AI settings, deleting files and revealing full PAN/account numbers",
-  analyst: "Upload, review, classify, export and manage categories", reviewer: "Review items and correct classifications (no upload or export)",
-  viewer: "Read-only dashboards and the AI assistant",
+  owner: "Everything, including adding owners. Sees every case",
+  admin: "Everything except managing owners: members, case access, AI settings, deleting data. Sees every case",
+  analyst: "Creates cases; uploads, reviews, classifies and exports in the cases they created or were given",
+  reviewer: "Works the review queue and corrects categories in the cases they were given (no upload or export)",
+  viewer: "Read-only dashboards, reports on screen and the AI assistant in the cases they were given",
 };
+
+// What each role may do (mirrors PERMISSIONS in backend/app/core/deps.py, which enforces it).
+const MATRIX = [
+  ["See every case of the workspace", ["owner", "admin"]],
+  ["Give members access to a case", ["owner", "admin"]],
+  ["Create, rename and close cases", ["owner", "admin", "analyst"]],
+  ["Upload statements", ["owner", "admin", "analyst"]],
+  ["Review items and correct categories", ["owner", "admin", "analyst", "reviewer"]],
+  ["Export reports", ["owner", "admin", "analyst"]],
+  ["View dashboards and use the AI assistant", ["owner", "admin", "analyst", "reviewer", "viewer"]],
+  ["Manage categories", ["owner", "admin", "analyst"]],
+  ["Add members and change roles", ["owner", "admin"]],
+  ["AI model and prompt settings", ["owner", "admin"]],
+  ["Delete files and cases; reveal full PAN / account numbers", ["owner", "admin"]],
+];
+
+function RoleMatrix() {
+  return (
+    <Paper sx={{ p: 2, mt: 2 }}>
+      <Typography variant="subtitle1" fontWeight={600}>What each role can do</Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+        Owners and admins see every case of this workspace. Everyone else sees only the cases they created or that an owner or
+        admin gave them (Cases → Manage access). Nobody outside this workspace sees any of its cases.
+      </Typography>
+      <Box sx={{ overflowX: "auto" }}>
+        <Table size="small">
+          <TableHead>
+            <TableRow><TableCell /> {ROLES.map((r) => <TableCell key={r} align="center" sx={{ textTransform: "capitalize" }}>{r}</TableCell>)}</TableRow>
+          </TableHead>
+          <TableBody>
+            {MATRIX.map(([what, roles]) => (
+              <TableRow key={what}>
+                <TableCell>{what}</TableCell>
+                {ROLES.map((r) => <TableCell key={r} align="center" sx={{ color: roles.includes(r) ? "success.main" : "text.disabled" }}>{roles.includes(r) ? "✓" : "—"}</TableCell>)}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Box>
+    </Paper>
+  );
+}
 
 function AddMember({ onClose, onSaved }) {
   const [form, setForm] = useState({ email: "", full_name: "", password: "", role: "viewer" });
@@ -76,6 +120,7 @@ function Members() {
     }
   };
   return (
+    <>
     <Paper sx={{ p: 2 }}>
       <Stack direction="row" justifyContent="space-between" sx={{ mb: 1 }}>
         <Typography variant="subtitle1" fontWeight={600}>Workspace members</Typography>
@@ -84,7 +129,7 @@ function Members() {
       <ErrorAlert error={error || err} />
       {loading && !data ? <Loading /> : (
         <Table size="small">
-          <TableHead><TableRow><TableCell>Name</TableCell><TableCell>Email</TableCell><TableCell>Role</TableCell><TableCell>Active</TableCell>
+          <TableHead><TableRow><TableCell>Name</TableCell><TableCell>Email</TableCell><TableCell>Role</TableCell><TableCell align="right">Cases</TableCell><TableCell>Active</TableCell>
             <TableCell>Added</TableCell><TableCell /></TableRow></TableHead>
           <TableBody>
             {(data || []).map((m) => {
@@ -103,6 +148,9 @@ function Members() {
                       {ROLES.map((r) => <MenuItem key={r} value={r}>{r}</MenuItem>)}
                     </TextField>
                   </TableCell>
+                  <TableCell align="right">
+                    {["owner", "admin"].includes(m.role) ? <Typography variant="caption" color="text.secondary">all</Typography> : m.case_count}
+                  </TableCell>
                   <TableCell><Switch size="small" checked={m.is_active} disabled={self} onChange={(e) => update(m, { is_active: e.target.checked })} /></TableCell>
                   <TableCell>{datetime(m.created_at)}</TableCell>
                   <TableCell>{!self && <Button size="small" color="error" onClick={() => remove(m)}>Remove</Button>}</TableCell>
@@ -114,6 +162,8 @@ function Members() {
       )}
       {adding && <AddMember onClose={() => setAdding(false)} onSaved={() => { setAdding(false); reload(true); }} />}
     </Paper>
+    <RoleMatrix />
+    </>
   );
 }
 

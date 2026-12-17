@@ -30,7 +30,7 @@ def test_production_defaults_are_closed(monkeypatch):
     for var in ("ALLOW_REGISTRATION", "ENABLE_API_DOCS", "LOG_FORMAT"):
         monkeypatch.delenv(var, raising=False)
     p = Settings(environment="production", **GOOD)
-    assert p.api_docs_enabled is False and p.allow_registration is False and p.json_logs is True
+    assert p.api_docs_enabled is False and p.json_logs is True
     d = Settings(environment="development", **GOOD)
     assert d.api_docs_enabled is True and d.json_logs is False
     assert Settings(environment="production", enable_api_docs=True, **GOOD).api_docs_enabled is True

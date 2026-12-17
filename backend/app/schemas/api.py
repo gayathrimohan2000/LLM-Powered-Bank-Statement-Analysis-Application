@@ -3,7 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Generic, Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 T = TypeVar("T")
 
@@ -56,6 +56,15 @@ class WorkspaceOut(BaseModel):
     name: str
     role: str
     retention_days: int | None = None
+    # what this role may do here (the backend enforces it; the UI uses it to show only usable menus and buttons)
+    permissions: list[str] = []
+
+    @model_validator(mode="after")
+    def _fill_permissions(self):
+        if not self.permissions:
+            from app.core.deps import permissions_for
+            self.permissions = permissions_for(self.role)
+        return self
 
 
 class TokenOut(BaseModel):
@@ -78,6 +87,7 @@ Role = Literal["owner", "admin", "analyst", "reviewer", "viewer"]
 
 
 class MemberOut(BaseModel):
+    case_count: int = 0  # cases the member created or belongs to (owners and admins see all cases anyway)
     member_id: uuid.UUID
     user_id: uuid.UUID
     email: str
@@ -173,6 +183,13 @@ class CaseCounts(BaseModel):
     period_end: date | None = None
 
 
+class CaseUserOut(BaseModel):
+    user_id: uuid.UUID
+    full_name: str
+    email: str
+    role: str | None = None  # role in the workspace (None if no longer a member)
+
+
 class CaseOut(ORM):
     case_id: uuid.UUID
     case_number: str
@@ -180,9 +197,15 @@ class CaseOut(ORM):
     description: str | None
     status: str
     created_by: uuid.UUID | None
+    created_by_name: str | None = None
     created_at: datetime
     updated_at: datetime
     counts: CaseCounts = CaseCounts()
+    members: list[CaseUserOut] = []  # who may open the case besides owners and admins
+
+
+class CaseMembersIn(BaseModel):
+    user_ids: list[uuid.UUID] = Field(default_factory=list, max_length=500)
 
 
 class JobOut(ORM):

@@ -6,9 +6,11 @@ import CloseIcon from "@mui/icons-material/Close";
 import api, { errorText } from "../api/client";
 import { Loading, StatusChip, useApi } from "./common";
 import { date, datetime, money } from "../utils/format";
+import { useCan } from "../utils/permissions";
 
 /** Transaction → classification history → original statement rows (drill-down end point). */
-export default function TransactionDrawer({ id, onClose, onChanged, canClassify = true }) {
+export default function TransactionDrawer({ id, onClose, onChanged, canClassify: allowed = true }) {
+  const canClassify = useCan()("classify") && allowed;
   const { data, loading, reload } = useApi(id ? `/transactions/${id}` : null, null, { enabled: !!id });
   const { data: cats } = useApi("/categories", { include_inactive: false }, { enabled: !!id });
   const [form, setForm] = useState({ category_id: "", subcategory_id: "", merchant: "" });
