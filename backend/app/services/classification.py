@@ -25,6 +25,11 @@ from app.services.llm.schemas import TxnClassification
 from app.services.review_queue import create_review
 
 log = logging.getLogger(__name__)
+
+# Transactions categorised before their subcategory pass and save (see classify_transactions). Must stay <= 50, the
+# subcategory_identification input limit, because one category of a round goes to that prompt in a single call.
+ROUND_SIZE = 50
+
 NO_CACHE_TYPES = {"transfer"}  # person-to-person counterparties are personal data: never cached
 
 
@@ -345,40 +350,54 @@ def classify_transactions(db: Session, pm, ws, txns: list[Transaction], *, progr
     leaders = [members[0] for members in groups.values()]
     members_of = {id(members[0]): members for members in groups.values()}
     stats["grouped"] = len(remaining) - len(leaders)
-    for start in range(0, len(leaders), batch_size):
-        if cancelled():
-            raise InterruptedError("cancelled")
-        batch = leaders[start:start + batch_size]
-        batch_members = sum(len(members_of[id(t)]) for t in batch)
-        payload = [_txn_payload(i, t) for i, t in enumerate(batch)]
-        try:
-            res = pm.run("transaction_categorization", {"taxonomy": tax.for_prompt(), "transactions": payload}, item_count=len(batch))
-        except LLMError as exc:
-            log.error("classification batch failed: %s", exc)
-            stats["failed"] += batch_members
+    # Speed: the local model keeps only the most recent prompt prefix cached. Running the categorisation batches of a
+    # round back to back lets each reuse the cached taxonomy prefix (seconds instead of ~1.5 min on CPU); the
+    # subcategory pass then runs once per category for the whole round instead of once per category per batch.
+    # Results are stored and committed per round, so an interruption loses at most one round.
+    for rstart in range(0, len(leaders), ROUND_SIZE):
+        round_leaders = leaders[rstart:rstart + ROUND_SIZE]
+        answered: list[tuple[Transaction, dict, TxnClassification | None, object]] = []  # (leader, payload, result, run)
+        for start in range(0, len(round_leaders), batch_size):
+            if cancelled():
+                raise InterruptedError("cancelled")
+            batch = round_leaders[start:start + batch_size]
+            batch_members = sum(len(members_of[id(t)]) for t in batch)
+            payload = [_txn_payload(i, t) for i, t in enumerate(batch)]
+            try:
+                res = pm.run("transaction_categorization", {"taxonomy": tax.for_prompt(), "transactions": payload}, item_count=len(batch))
+            except LLMError as exc:
+                log.error("classification batch failed: %s", exc)
+                stats["failed"] += batch_members
+                done += batch_members
+                progress(done, stats["total"], stats["failed"])
+                if exc.code == "llm_unavailable":
+                    raise
+                continue
+            by_id = {r.transaction_id: r for r in res.data.results}
+            by_id.update(_correct_directions(pm, tax, batch, payload, by_id))
+            answered.extend((leader, payload[i], by_id.get(f"t{i}"), res) for i, leader in enumerate(batch))
             done += batch_members
             progress(done, stats["total"], stats["failed"])
-            if exc.code == "llm_unavailable":
-                raise
+        if not answered:
             continue
-        by_id = {r.transaction_id: r for r in res.data.results}
-        by_id.update(_correct_directions(pm, tax, batch, payload, by_id))
-        refined, sub_tag = _refine_subcategories(pm, tax, batch, payload, by_id)
-        for i, leader in enumerate(batch):
-            r = by_id.get(f"t{i}")
+        # Re-number the round's answers t0..tN so one subcategory call can cover a category across all its batches.
+        r_batch = [leader for leader, _p, _r, _run in answered]
+        r_payload = [{**p, "transaction_id": f"t{j}"} for j, (_l, p, _r, _run) in enumerate(answered)]
+        r_by_id = {f"t{j}": r.model_copy(update={"transaction_id": f"t{j}"}) for j, (_l, _p, r, _run) in enumerate(answered) if r}
+        refined, sub_tag = _refine_subcategories(pm, tax, r_batch, r_payload, r_by_id)
+        for j, (leader, _p, _r, res) in enumerate(answered):
+            r = r_by_id.get(f"t{j}")
             version = res.tag
             if r is None:  # model skipped it → Uncategorized + review
-                r = TxnClassification(transaction_id=f"t{i}", category="Uncategorized", merchant=None, confidence=0.0,
+                r = TxnClassification(transaction_id=f"t{j}", category="Uncategorized", merchant=None, confidence=0.0,
                                       reason="Model returned no result for this transaction", needs_review=True)
-            elif f"t{i}" in refined:
-                r = r.model_copy(update={"subcategory": refined[f"t{i}"]})
+            elif f"t{j}" in refined:
+                r = r.model_copy(update={"subcategory": refined[f"t{j}"]})
                 version = f"{res.tag}+{sub_tag}"
             for txn in members_of[id(leader)]:
                 _apply(db, ws, txn, r, tax, threshold, res, use_cache, stats, same_as=None if txn is leader else leader,
                        prompt_version=version)
         db.commit()
-        done += batch_members
-        progress(done, stats["total"], stats["failed"])
     return stats
 
 

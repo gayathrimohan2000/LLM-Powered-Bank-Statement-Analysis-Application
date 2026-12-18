@@ -117,7 +117,8 @@ class BaseEngine:
                   output_tokens=run.output_tokens, item_count=item_count)
         return run
 
-    def run(self, prompt_id: str, data: dict, *, item_count: int | None = None, purpose: str | None = None) -> PromptRun:
+    def run(self, prompt_id: str, data: dict, *, item_count: int | None = None, purpose: str | None = None,
+            check: Callable[[dict], None] | None = None) -> PromptRun:
         raise NotImplementedError
 
     def batches(self, items: list, size: int) -> Iterator[list]:
@@ -139,6 +140,16 @@ class BaseEngine:
                 yield batch, None
 
 
+def _with_check(validate: Callable[[object], None], check: Callable[[dict], None] | None) -> Callable[[object], None]:
+    if check is None:
+        return validate
+
+    def both(obj) -> None:
+        validate(obj)  # schema first: the check may rely on the documented shape
+        check(obj)
+    return both
+
+
 class PromptManager(BaseEngine):
     engine = "json"
 
@@ -154,7 +165,10 @@ class PromptManager(BaseEngine):
             self._resolved[prompt_id] = active_template(self.db, self.workspace_id, prompt_id)
         return self._resolved[prompt_id]
 
-    def run(self, prompt_id: str, data: dict, *, item_count: int | None = None, purpose: str | None = None) -> PromptRun:
+    def run(self, prompt_id: str, data: dict, *, item_count: int | None = None, purpose: str | None = None,
+            check: Callable[[dict], None] | None = None) -> PromptRun:
+        """`check` validates the answer against the caller's data (raise SchemaViolation with a precise message); a
+        failing answer is sent back to the model with that message, exactly like a schema error."""
         tpl = self.template(prompt_id)
         data = normalise(data)
         errs = tpl.input_errors(data)
@@ -166,7 +180,7 @@ class PromptManager(BaseEngine):
         system, user = tpl.render(data)
         return self._call(prompt_id=prompt_id, version=tpl.version, source=tpl.source, system=system, user=user,
                           model_cls=tpl.response_model, item_count=item_count, format_schema=tpl.output_schema,
-                          validator=tpl.validate_output, temperature=tpl.options.get("temperature"))
+                          validator=_with_check(tpl.validate_output, check), temperature=tpl.options.get("temperature"))
 
 
 def active_template(db, workspace_id, prompt_id: str) -> PromptTemplate:

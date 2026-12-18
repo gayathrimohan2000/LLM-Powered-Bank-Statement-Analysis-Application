@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from app.services.llm import legacy_prompts as P
 from app.services.llm.prompt_manager import BaseEngine, PromptRun, normalise
+from app.services.llm.client import LLMInvalidResponse, SchemaViolation
 from app.services.llm.schemas import (
     BankAccountResult, ClassificationBatch, ColumnMapping, ColumnMappingResult, DuplicateBatch, Explanation, HolderLink,
     InsightNarrative, PersonalInformationResult, PersonMatchJudgement, QueryPlan, RelationshipResult, StatementMetadata,
@@ -42,10 +43,17 @@ class LegacyPromptEngine(BaseEngine):
         return self._call(prompt_id=prompt_id, version=P.PROMPT_VERSIONS[key], source="legacy_text", system=system, user=user,
                           model_cls=model_cls, item_count=item_count)
 
-    def run(self, prompt_id: str, data: dict, *, item_count: int | None = None, purpose: str | None = None) -> PromptRun:
+    def run(self, prompt_id: str, data: dict, *, item_count: int | None = None, purpose: str | None = None,
+            check=None) -> PromptRun:
         data = normalise(data)
         handler = getattr(self, f"_{prompt_id}")
-        return handler(data, item_count, purpose)
+        run = handler(data, item_count, purpose)
+        if check is not None:  # legacy prompts have no retry-with-feedback path: a failed check is an invalid answer
+            try:
+                check(run.data.model_dump())
+            except SchemaViolation as exc:
+                raise LLMInvalidResponse(f"{prompt_id}: {exc}") from exc
+        return run
 
     # ---------------------------------------------------------------- extraction
     def _statement_structure(self, d, n, purpose):

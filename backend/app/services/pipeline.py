@@ -59,6 +59,37 @@ def _upsert_staging(db: Session, file: UploadedFile, res: SegmentResult) -> Extr
     return st
 
 
+# How many recent finalised statements are searched for a layout with identical column headings.
+LAYOUT_LOOKBACK = 300
+
+
+def known_layouts(db: Session, workspace_id) -> dict[str, dict]:
+    """Column mappings of earlier statements in this workspace and case (the session is case-scoped), keyed by their
+    header signature, newest first. Only statements that were finalised and whose balances did not contradict the
+    extracted rows count: a layout is reused only after it has been proven on real data."""
+    rows = db.execute(
+        select(ExtractionStaging.structure)
+        .join(BankStatement, BankStatement.statement_id == ExtractionStaging.statement_id)
+        .where(ExtractionStaging.workspace_id == workspace_id, ExtractionStaging.status == "finalized",
+               ExtractionStaging.extraction_mode == "table", BankStatement.reconciliation_status != "mismatch")
+        .order_by(ExtractionStaging.created_at.desc()).limit(LAYOUT_LOOKBACK))
+    out: dict[str, dict] = {}
+    for (structure,) in rows:
+        sig = (structure or {}).get("header_signature")
+        if sig and sig not in out and structure.get("date_column"):
+            out[sig] = structure
+    return out
+
+
+def _supersede_open_reviews(db: Session, staging_ids: list) -> None:
+    """A re-read section replaces what an earlier attempt reported about it: its still-open review items are closed
+    (dismissed, with the reason recorded) so only findings about the current reading remain."""
+    for item in db.scalars(select(ManualReviewItem).where(ManualReviewItem.staging_id.in_(staging_ids),
+                                                          ManualReviewItem.status == "pending")):
+        item.status, item.resolved_at = "dismissed", now()
+        item.resolution = {"action": "superseded_by_reprocessing"}
+
+
 def run_extraction(db: Session, job_id) -> list:
     """Returns the statement ids finalised in this run."""
     job = db.get(ProcessingJob, job_id)
@@ -93,6 +124,7 @@ def run_extraction(db: Session, job_id) -> list:
         done_segments = set(db.scalars(select(ExtractionStaging.segment_index).where(
             ExtractionStaging.file_id == file.file_id, ExtractionStaging.status == "finalized")))
 
+        layouts = known_layouts(db, file.workspace_id) if any(sg.mode == "table" for sg in doc.segments) else {}
         for segment in doc.segments:
             if segment.index in done_segments:
                 job.processed_records += 1
@@ -102,10 +134,11 @@ def run_extraction(db: Session, job_id) -> list:
             file.processing_status = "understanding"
             db.commit()
             res = understand_segment(pm, segment, file.file_name, chunk_size=chunk, progress=progress,
-                                     cancelled=lambda: _is_cancelled(db, job))
+                                     cancelled=lambda: _is_cancelled(db, job), known_layouts=layouts)
             res.warnings = doc.warnings + res.warnings
             file.processing_status = "validating"
             st = _upsert_staging(db, file, res)
+            _supersede_open_reviews(db, [st.staging_id])
             db.commit()
             job.processed_records += 1
             if res.status == "not_transactions":
@@ -146,6 +179,16 @@ def run_extraction(db: Session, job_id) -> list:
                               priority=10)
                 db.commit()
 
+        # Sections an earlier run produced that this run no longer finds (e.g. a details-only sheet now read as context):
+        # their unfinished staging rows and open reviews no longer describe the file.
+        current = {sg.index for sg in doc.segments}
+        stale = [s for s in db.scalars(select(ExtractionStaging).where(ExtractionStaging.file_id == file.file_id))
+                 if s.segment_index not in current and s.status != "finalized"]
+        if stale:
+            _supersede_open_reviews(db, [s.staging_id for s in stale])
+            for s in stale:
+                s.status = "rejected"
+            db.commit()
         stagings = list(db.scalars(select(ExtractionStaging).where(ExtractionStaging.file_id == file.file_id)))
         finalized = [s for s in stagings if s.status == "finalized"]
         if not finalized and not any(s.status == "needs_review" for s in stagings):

@@ -135,18 +135,34 @@ def parse_excel(data: bytes, ext: str) -> ExtractedDocument:
         if "encrypt" in msg.lower() or "password" in msg.lower():
             raise ExtractionError("password_protected", "Workbook is password protected")
         raise ExtractionError("corrupted_file", f"Unable to read workbook: {msg[:200]}")
-    segments = []
+    segments, detail_sheets = [], []
     for name, df in sheets.items():
         rows = []
         for i, values in enumerate(df.itertuples(index=False), start=1):
             cells = [_excel_cell(v) for v in values]
             if any(cells):
                 rows.append(Row(cells=cells, row_number=i))
-        if rows:
-            segments.append(Segment(len(segments), f"Sheet: {name}", "table", rows=rows))
+        if not rows:
+            continue
+        if not any(len([c for c in r.cells if c]) >= 3 for r in rows):
+            # No row has a date, a description and an amount side by side, so this sheet cannot hold transactions:
+            # it is a details sheet (e.g. "Account Summary: Bank | HDFC"), read as context instead of as a table.
+            detail_sheets.append((name, rows))
+            continue
+        segments.append(Segment(len(segments), f"Sheet: {name}", "table", rows=rows))
+    warnings: list[str] = []
+    if detail_sheets and len(segments) == 1:
+        for name, rows in detail_sheets:
+            segments[0].context_lines.extend(f"[Sheet {name}] " + " | ".join(c for c in r.cells if c) for r in rows[:60])
+    elif detail_sheets and segments:
+        # Several tables: which account a details sheet describes is not provable, so nothing is attached.
+        warnings.append(f"Sheet(s) {', '.join(n for n, _r in detail_sheets)} hold details, but the workbook has "
+                        f"{len(segments)} tables, so they were not attached to any of them automatically")
     if not segments:
+        if detail_sheets:
+            raise ExtractionError("no_transactions", "Workbook has no sheet that can hold transactions")
         raise ExtractionError("empty_file", "Workbook has no data")
-    return ExtractedDocument(ext, segments)
+    return ExtractedDocument(ext, segments, warnings=warnings)
 
 
 # --------------------------------------------------------------------------- json / xml

@@ -4,6 +4,7 @@ The LLM proposes; this module verifies. A value the model returns survives only 
 found in the source text (or, for amounts, as an exact number in the cited line). Rejected
 values become warnings and NULLs — never guesses.
 """
+import hashlib
 import logging
 import re
 from dataclasses import dataclass, field
@@ -12,11 +13,11 @@ from typing import Callable
 
 from app.core.crypto import is_masked_account, normalize_account_number, normalize_ifsc, normalize_pan
 from app.services.extraction.document import Segment
-from app.services.llm.client import LLMInvalidResponse
+from app.services.llm.client import LLMInvalidResponse, SchemaViolation
 from app.services.llm.schemas import StatementMetadata, StatementStructure
 from app.services.normalization import (
-    MappingError, amount_appears, appears_in, apply_mapping, balance_chain_check, choose_date_format, norm_text,
-    parse_amount, parse_date, signed_balance,
+    MappingError, _direction_word, amount_appears, appears_in, apply_mapping, balance_chain_check, choose_date_format, column_index,
+    norm_text, parse_amount, parse_date, signed_balance,
 )
 
 log = logging.getLogger(__name__)
@@ -164,8 +165,152 @@ def validate_metadata(meta: StatementMetadata, source: str, mapping_currency: st
 
 # ------------------------------------------------------------------ table mode
 
-def _understand_table(pm, seg: SegmentResult, segment: Segment) -> list[str]:
+_MAPPED_COLUMNS = ("date_column", "value_date_column", "debit_column", "credit_column", "amount_column", "direction_column",
+                   "balance_column", "reference_column", "currency_column")
+
+
+def mapping_problems(m: dict, header: list[str], data_rows: list[list[str]], *, need_amount: bool = True) -> list[str]:
+    """Checks a column-mapping answer against the actual table. The model only names columns; these checks verify that
+    the named columns exist and that the data in them behaves as the named role requires. Each message tells the model
+    precisely what to correct."""
+    problems: list[str] = []
+    headings = [h for h in header if h.strip()]
+    idx = {}
+    for key in _MAPPED_COLUMNS:
+        name = m.get(key)
+        if name:
+            idx[key] = column_index(header, name)
+            if idx[key] is None:
+                problems.append(f"{key} '{name}' is not one of the column headings {headings}; use an exact heading or null")
+    for name in m.get("description_columns") or []:
+        if column_index(header, name) is None:
+            problems.append(f"description column '{name}' is not one of the column headings {headings}")
+    money = [k for k in ("amount_column", "debit_column", "credit_column") if idx.get(k) is not None]
+    if need_amount and not money:
+        problems.append("no amount_column, debit_column or credit_column is a real heading; every transaction table has one")
+    if (idx.get("debit_column") is not None and idx.get("debit_column") == idx.get("credit_column")):
+        problems.append("debit_column and credit_column name the same column; a single amount column is amount_column")
+    if idx.get("direction_column") is not None and idx.get("direction_column") in {idx.get(k) for k in money}:
+        problems.append("direction_column must be the Dr/Cr indicator column, not one of the amount columns")
+    elif idx.get("direction_column") is not None and idx.get("amount_column") is None:
+        problems.append(f"direction_column '{m.get('direction_column')}' says whether each amount is a debit or a credit, so the "
+                        "amounts are in one column: give that column as amount_column (with amount_sign_convention "
+                        "'indicator_column') and set debit_column and credit_column to null")
+
+    def amounts(i):
+        return [a for a in (parse_amount(r[i]) if i < len(r) else None for r in data_rows) if a is not None]
+    for key in money:
+        vals = amounts(idx[key])
+        if data_rows and not vals:
+            problems.append(f"{key} '{m.get(key)}' holds no amounts in the data rows")
+    for key in money:  # a column of Dr/Cr words is the direction indicator, never an amount column
+        words = [_direction_word(r[idx[key]]) for r in data_rows if idx[key] < len(r) and r[idx[key]].strip()]
+        if words and all(words):
+            problems.append(f"{key} '{m.get(key)}' holds debit/credit indicator words, not amounts: it is direction_column")
+    for key, other in (("debit_column", "credit_column"), ("credit_column", "debit_column")):
+        if idx.get(key) is not None and idx.get(other) is None and idx.get("amount_column") is None:
+            vals = amounts(idx[key])
+            if any(a.negative for a in vals) and any(not a.negative and a.value != 0 for a in vals):
+                problems.append(f"{key} '{m.get(key)}' holds both negative and positive amounts, so it is one signed amount "
+                                f"column: give it as amount_column with amount_sign_convention, and set {key} to null")
+    if problems:  # facts from the data rows, so the correction does not depend on guessing from heading names
+        numeric = [h for i, h in enumerate(header) if h.strip() and data_rows
+                   and sum(1 for r in data_rows if i < len(r) and parse_amount(r[i]) is not None and parse_date(r[i]) is None)
+                   >= max(1, len(data_rows) // 2)]
+        indicator = [h for i, h in enumerate(header) if h.strip() and data_rows
+                     and all(_direction_word(r[i]) for r in data_rows if i < len(r) and r[i].strip())
+                     and any(i < len(r) and r[i].strip() for r in data_rows)]
+        problems.append(f"columns whose values are numbers: {numeric}; columns whose values are debit/credit words: {indicator}")
+    return problems
+
+
+def header_signature(cells: list[str]) -> str | None:
+    """Identity of a column-heading row: the normalised heading texts in order. None for rows too sparse to be a header."""
+    norm = [norm_text(c) for c in cells]
+    while norm and not norm[-1]:
+        norm.pop()
+    if sum(1 for c in norm if c) < 3:
+        return None
+    return hashlib.sha256("\x1f".join(norm).encode()).hexdigest()
+
+
+# A remembered layout must fit the new file at least this well, else the AI reads the layout afresh.
+REUSE_MAX_ERROR_RATE = 0.05
+
+
+def _reuse_layout(seg: SegmentResult, segment: Segment, known_layouts: dict[str, dict]) -> list[str] | None:
+    """Speed path: a statement whose column headings are identical to those of an earlier, successfully finalised
+    statement in this workspace (e.g. next month's file from the same bank) reuses that column mapping instead of two
+    LLM calls. The mapping still goes through the same deterministic parsing and validation; it is accepted only when
+    it parses the new rows cleanly, otherwise nothing is kept and the caller asks the LLM as usual. A remembered
+    currency is kept only if it also appears in this document."""
+    candidates = segment.rows[:1] if segment.header_known else segment.rows[:25]
+    for header_row in candidates:
+        cached = known_layouts.get(header_signature(header_row.cells) or "")
+        if not cached:
+            continue
+        sample_text = "\n".join(" | ".join(r.cells) for r in segment.rows[:25] + segment.rows[-8:]) + "\n" + "\n".join(segment.context_lines)
+        structure = dict(cached["structure"]) if cached.get("structure") else None
+        if structure:
+            structure["header_row_number"] = header_row.row_number
+            structure["currency"] = _detect_currency(structure.get("currency"), sample_text)
+        mapping = {k: v for k, v in cached.items() if k not in ("structure", "header_signature", "layout_reused")}
+        mapping["header_row_number"] = header_row.row_number
+        mapping["currency"] = _detect_currency(mapping.get("currency"), sample_text)
+        trial = SegmentResult(index=seg.index, label=seg.label, mode=seg.mode)
+        context = _apply_table_mapping(trial, segment, mapping, structure, header_row)
+        rows_seen = len(trial.transactions) + len(trial.errors)
+        if trial.status != "extracted" or not trial.transactions or len(trial.errors) > REUSE_MAX_ERROR_RATE * rows_seen:
+            log.info("remembered layout did not fit %s (%s rows parsed, %s errors); asking the model", segment.label,
+                     len(trial.transactions), len(trial.errors))
+            continue
+        seg.structure, seg.transactions, seg.skipped, seg.errors = trial.structure, trial.transactions, trial.skipped, trial.errors
+        seg.structure["layout_reused"] = True
+        seg.warnings.append("Column layout reused from an earlier statement with identical column headings (no AI call needed)")
+        return context
+    return None
+
+
+def _apply_table_mapping(seg: SegmentResult, segment: Segment, mapping: dict, structure: dict | None, header_row) -> list[str]:
+    """Deterministic part of table mode: apply a column mapping to every row and collect the metadata context."""
     rows = segment.rows
+    if structure and not mapping.get("currency"):
+        mapping["currency"] = structure.get("currency")
+    seg.structure = {**mapping, "structure": structure, "header_signature": header_signature(header_row.cells)}
+    if not mapping.get("date_column"):
+        seg.status = "not_transactions" if not mapping.get("is_transaction_table") else "failed"
+        seg.failure = "The model did not identify a transaction date column"
+        return []
+    try:
+        mr = apply_mapping(segment, mapping, None)
+    except MappingError as exc:
+        seg.status, seg.failure = "failed", f"Column mapping could not be applied: {exc}"
+        return []
+    seg.transactions, seg.skipped, seg.errors = mr.transactions, mr.skipped, mr.errors
+    if not mr.transactions:
+        seg.status = "not_transactions" if not mapping.get("is_transaction_table") else "failed"
+        seg.failure = "No transaction rows could be parsed with the detected structure"
+        return []
+    # Context for metadata: rows before the first and after the last transaction row (+ any parser context).
+    first = min(t["row_number"] for t in mr.transactions)
+    last = max(t["row_number"] for t in mr.transactions)
+    pre = [" | ".join(c for c in r.cells if c) for r in rows if r.row_number < first and not segment.header_known][:40]
+    post = [" | ".join(c for c in r.cells if c) for r in rows if r.row_number > last][:15]
+    # Some exports repeat account details in columns on every row (Account No, Customer Name, Bank, IFSC…) and have no
+    # preamble at all: show the first transaction row as "heading: value" so those details are visible too.
+    first_row = next((r for r in rows if r.row_number == first), None)
+    labelled = []
+    if first_row is not None:
+        labelled = ["First transaction row: " + " | ".join(f"{h}: {c}" for h, c in zip(header_row.cells, first_row.cells) if h and c)]
+    return segment.context_lines + pre + post + labelled
+
+
+def _understand_table(pm, seg: SegmentResult, segment: Segment, known_layouts: dict[str, dict] | None = None) -> list[str]:
+    rows = segment.rows
+    if known_layouts:
+        reused = _reuse_layout(seg, segment, known_layouts)
+        if reused is not None:
+            return reused
     if segment.header_known:  # JSON/XML: the parser built the header row itself, no layout question to ask
         header_row, structure = rows[0], None
         samples = rows[1:12]
@@ -187,10 +332,28 @@ def _understand_table(pm, seg: SegmentResult, segment: Segment) -> list[str]:
             seg.failure = "The model did not identify the column-heading row"
             return []
         samples = [r for r in rows if r.row_number > header_row.row_number][:5]
-    cm = pm.run("column_mapping", {
-        "segment_label": segment.label[:300], "header_cells": _trim(header_row.cells, 300) or [""],
-        "sample_rows": [_trim(r.cells) for r in samples],
-        "layout_hint": {k: structure[k] for k in ("amount_layout", "date_format", "currency")} if structure else None})
+    check_rows = [r.cells for r in rows if r.row_number > header_row.row_number][:40]
+    need_amount = bool(structure and structure.get("is_bank_statement"))
+
+    misfits: list[str] = []
+
+    def check(answer: dict) -> None:
+        problems = mapping_problems(answer, header_row.cells, check_rows, need_amount=need_amount)
+        if problems:
+            misfits[:] = problems
+            raise SchemaViolation("The column mapping does not fit the table: " + "; ".join(problems))
+    try:
+        cm = pm.run("column_mapping", {
+            "segment_label": segment.label[:300], "header_cells": _trim(header_row.cells, 300) or [""],
+            "sample_rows": [_trim(r.cells) for r in samples],
+            "layout_hint": {k: structure[k] for k in ("amount_layout", "date_format", "currency")} if structure else None},
+            check=check)
+    except LLMInvalidResponse:
+        if not misfits:
+            raise  # broken output, not a wrong reading: handled like any other unusable model answer
+        seg.structure = {"structure": structure}
+        seg.status, seg.failure = "failed", "The model's column mapping did not fit the table after retries: " + "; ".join(misfits)[:400]
+        return []
     seg.track(cm)
     m = cm.data.model_dump()
     # JSON/XML skip the structure step: a record list is a transaction table only if it has a date and an amount
@@ -198,29 +361,7 @@ def _understand_table(pm, seg: SegmentResult, segment: Segment) -> list[str]:
     has_txn_columns = bool(m.get("date_column") and (m.get("amount_column") or m.get("debit_column") or m.get("credit_column")))
     mapping = {**m, "header_row_number": header_row.row_number,
                "is_transaction_table": structure["is_bank_statement"] if structure else has_txn_columns}
-    if structure and not mapping.get("currency"):
-        mapping["currency"] = structure.get("currency")
-    seg.structure = {**mapping, "structure": structure}
-    if not mapping.get("date_column"):
-        seg.status = "not_transactions" if not mapping.get("is_transaction_table") else "failed"
-        seg.failure = "The model did not identify a transaction date column"
-        return []
-    try:
-        mr = apply_mapping(segment, mapping, None)
-    except MappingError as exc:
-        seg.status, seg.failure = "failed", f"Column mapping could not be applied: {exc}"
-        return []
-    seg.transactions, seg.skipped, seg.errors = mr.transactions, mr.skipped, mr.errors
-    if not mr.transactions:
-        seg.status = "not_transactions" if not mapping.get("is_transaction_table") else "failed"
-        seg.failure = "No transaction rows could be parsed with the detected structure"
-        return []
-    # Context for metadata: rows before the first and after the last transaction row (+ any parser context).
-    first = min(t["row_number"] for t in mr.transactions)
-    last = max(t["row_number"] for t in mr.transactions)
-    pre = [" | ".join(c for c in r.cells if c) for r in rows if r.row_number < first and not segment.header_known][:40]
-    post = [" | ".join(c for c in r.cells if c) for r in rows if r.row_number > last][:15]
-    return segment.context_lines + pre + post
+    return _apply_table_mapping(seg, segment, mapping, structure, header_row)
 
 
 # ------------------------------------------------------------------ text mode
@@ -405,13 +546,52 @@ def _understand_text(pm, seg: SegmentResult, segment: Segment, chunk_size: int,
 
 # ------------------------------------------------------------------ entry point
 
+def direction_contradictions(txns: list[dict]) -> list:
+    """Rows whose running balance moved by exactly their amount in the *opposite* direction to the one read. That is
+    proof the debit/credit reading is wrong (missing rows cannot produce it). balance_chain_check has already corrected
+    rows whose direction was only inferred; what remains here came from the column mapping and is not guessed at."""
+    seq = [t for t in txns if t.get("balance") is not None]
+    if len(seq) < 2:
+        return []
+    if seq[0]["transaction_date"] > seq[-1]["transaction_date"]:
+        seq = list(reversed(seq))
+    out = []
+    for prev, cur in zip(seq, seq[1:]):
+        amt = Decimal(cur["credit"]) if cur["credit"] is not None else -Decimal(cur["debit"])
+        delta = Decimal(cur["balance"]) - Decimal(prev["balance"])
+        if amt != 0 and abs(delta + amt) <= Decimal("0.01") and abs(delta - amt) > Decimal("0.01"):
+            out.append(cur.get("row_number"))
+    return out
+
+
+def check_printed_balances(stmt: dict, txns: list[dict]) -> list[str]:
+    """When every row carries a running balance and the chain is consistent, the rows themselves fix the statement's
+    opening balance (first balance minus its own movement) and closing balance (last balance). A model-read opening or
+    closing balance that contradicts them was read from the wrong place (e.g. the first row's balance taken as closing):
+    it is dropped rather than stored. Nothing is computed into its place: only values printed on the statement are kept."""
+    seq = [t for t in txns if t.get("balance") is not None]
+    if len(seq) != len(txns) or len(seq) < 2:
+        return []
+    if seq[0]["transaction_date"] > seq[-1]["transaction_date"]:
+        seq = list(reversed(seq))
+    signed = lambda t: Decimal(t["credit"]) if t["credit"] is not None else -Decimal(t["debit"])  # noqa: E731
+    implied = {"opening_balance": Decimal(seq[0]["balance"]) - signed(seq[0]), "closing_balance": Decimal(seq[-1]["balance"])}
+    warns = []
+    for key, value in implied.items():
+        if stmt.get(key) is not None and abs(Decimal(stmt[key]) - value) > Decimal("0.01"):
+            warns.append(f"Ignored {key.replace('_', ' ')} {stmt[key]}: the running balances in the rows show {value}")
+            stmt[key] = None
+    return warns
+
+
 def understand_segment(pm, segment: Segment, file_name: str, *, chunk_size: int = 40,
                        progress: Callable[[str], None] = lambda m: None,
-                       cancelled: Callable[[], bool] = lambda: False) -> SegmentResult:
+                       cancelled: Callable[[], bool] = lambda: False,
+                       known_layouts: dict[str, dict] | None = None) -> SegmentResult:
     seg = SegmentResult(index=segment.index, label=segment.label, mode=segment.mode)
     progress(f"Understanding structure of {segment.label}")
     if segment.mode == "table":
-        context = _understand_table(pm, seg, segment)
+        context = _understand_table(pm, seg, segment, known_layouts)
     else:
         context = _understand_text(pm, seg, segment, chunk_size, progress, cancelled)
     if seg.status in ("failed", "not_transactions"):
@@ -434,7 +614,11 @@ def understand_segment(pm, segment: Segment, file_name: str, *, chunk_size: int 
     currency = entities["account"].get("currency")
     for t in seg.transactions:
         t["currency"] = t.get("currency") or currency
-    seg.warnings.extend(balance_chain_check(seg.transactions))
+    chain_warnings = balance_chain_check(seg.transactions)
+    seg.warnings.extend(chain_warnings)
+    contradicted = direction_contradictions(seg.transactions)
+    if not any("discontinuit" in w for w in chain_warnings):
+        seg.warnings.extend(check_printed_balances(stmt, seg.transactions))
 
     dates = sorted(t["transaction_date"] for t in seg.transactions)
     stmt["start_date"] = stmt["start_date"] or dates[0]
@@ -443,6 +627,10 @@ def understand_segment(pm, segment: Segment, file_name: str, *, chunk_size: int 
     if seg.errors and len(seg.errors) / total_rows > 0.2:
         seg.status = "needs_review"
         seg.failure = f"{len(seg.errors)} of {total_rows} transaction rows could not be validated"
+    elif contradicted:
+        seg.status = "needs_review"
+        seg.failure = (f"The running balance shows the opposite direction for {len(contradicted)} transaction(s) "
+                       f"(rows {', '.join(str(r) for r in contradicted[:10])}): debits and credits were probably read from the wrong columns")
     return seg
 
 

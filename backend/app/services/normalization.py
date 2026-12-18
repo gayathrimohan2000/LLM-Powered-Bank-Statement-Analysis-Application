@@ -76,13 +76,26 @@ _HINT_TOKENS = [("YYYY", "%Y"), ("MMMM", "%B"), ("MMM", "%b"), ("Mon", "%b"), ("
                 ("dd", "%d"), ("yyyy", "%Y"), ("yy", "%y"), ("mm", "%m")]
 
 
+# Models often describe a format by example ("DD-Mar-YYYY", "DD MMM YYYY"); a literal month name must become a month
+# directive, otherwise strptime matches it as fixed text and silently defaults every date to January.
+_MONTH_WORDS = re.compile(r"\b(?:(january|february|march|april|may|june|july|august|september|october|november|december)"
+                          r"|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b", re.I)
+
+
+def _complete_format(fmt: str) -> bool:
+    """A usable date format reads a day, a month and a year; anything less would invent the missing part."""
+    return "%d" in fmt and any(m in fmt for m in ("%m", "%b", "%B")) and any(y in fmt for y in ("%Y", "%y"))
+
+
 def hint_to_strptime(hint: str | None) -> str | None:
-    if not hint or "%" in hint:
-        return hint
-    out = hint
+    if not hint:
+        return None
+    if "%" in hint:
+        return hint if _complete_format(hint) else None
+    out = _MONTH_WORDS.sub(lambda m: "%B" if m.group(1) else "%b", hint)
     for token, repl in _HINT_TOKENS:
         out = out.replace(token, repl)
-    return out if "%" in out else None
+    return out if "%" in out and _complete_format(out) else None
 
 
 def _clean_date(s: str) -> str:

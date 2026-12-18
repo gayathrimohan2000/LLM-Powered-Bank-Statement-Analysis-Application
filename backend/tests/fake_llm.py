@@ -93,7 +93,7 @@ class FakeLLM:
                     return c
             return None
         date_col = find(r"txn date|post|^date$|txndate|postdate|posting") or find(r"date", r"value")
-        amount = find(r"^amount|^amt$|amount \(")
+        amount = find(r"^amount|^amt$|amount \(|^signed amount")
         debit, credit = find(r"withdraw|debit"), find(r"deposit|credit")
         direction = find(r"drcr|^type$")
         return ColumnMapping(
