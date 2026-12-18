@@ -62,6 +62,9 @@ const uiSlice = createSlice({
     addUploads(state, { payload }) {
       state.uploads = [...payload, ...state.uploads].slice(0, 100);
     },
+    removeUpload(state, { payload }) {
+      state.uploads = state.uploads.filter((id) => id !== payload);
+    },
     clearUploads(state) {
       state.uploads = [];
     },
@@ -99,7 +102,7 @@ const caseSlice = createSlice({
 export const { loggedIn, switchWorkspace, logout } = authSlice.actions;
 export const { openCase, caseInfo, closeCase } = caseSlice.actions;
 export const { setScope, resetScope } = scopeSlice.actions;
-export const { toggleSidebar, toggleMode, addUploads, clearUploads, dataChanged } = uiSlice.actions;
+export const { toggleSidebar, toggleMode, addUploads, clearUploads, removeUpload, dataChanged } = uiSlice.actions;
 
 export const store = configureStore({
   reducer: { auth: authSlice.reducer, case: caseSlice.reducer, scope: scopeSlice.reducer, ui: uiSlice.reducer },

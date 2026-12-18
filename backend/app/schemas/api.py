@@ -144,6 +144,7 @@ class UploadResult(BaseModel):
     error: str | None = None
     relative_path: str | None = None
     # new | modified (same path, different content) | skipped (identical file already in this case) | duplicate | rejected
+    # | needs_password (protected PDF sent without, or with a wrong, password; not stored)
     outcome: str | None = None
 
 

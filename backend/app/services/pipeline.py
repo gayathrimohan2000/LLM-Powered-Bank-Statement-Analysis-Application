@@ -93,6 +93,8 @@ def _supersede_open_reviews(db: Session, staging_ids: list) -> None:
 def run_extraction(db: Session, job_id) -> list:
     """Returns the statement ids finalised in this run."""
     job = db.get(ProcessingJob, job_id)
+    if job is None or job.file_id is None or job.job_status in ("completed", "cancelled"):
+        return []  # deleted with its file, or stopped by the user before this (possibly redelivered) task started
     # Everything below — entity resolution, duplicate detection, LLM requests — sees only this job's case.
     set_case_scope(db, job.case_id)
     file = db.get(UploadedFile, job.file_id)
@@ -232,8 +234,8 @@ def run_extraction(db: Session, job_id) -> list:
 
 def run_classification(db: Session, job_id) -> None:
     job = db.get(ProcessingJob, job_id)
-    if job.job_status in ("completed", "cancelled"):
-        return
+    if job is None or job.job_status in ("completed", "cancelled"):
+        return  # deleted with its file, or stopped by the user
     set_case_scope(db, job.case_id)
     file = db.get(UploadedFile, job.file_id) if job.file_id else None
     job.job_status, job.started_at, job.attempts = "running", now(), job.attempts + 1

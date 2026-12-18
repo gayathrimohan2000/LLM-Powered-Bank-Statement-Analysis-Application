@@ -169,6 +169,88 @@ _MAPPED_COLUMNS = ("date_column", "value_date_column", "debit_column", "credit_c
                    "balance_column", "reference_column", "currency_column")
 
 
+def _column_values(header: list[str], data_rows: list[list[str]], name: str | None) -> list[str] | None:
+    i = column_index(header, name) if name else None
+    if i is None:
+        return None
+    return [r[i] for r in data_rows if i < len(r) and r[i].strip()]
+
+
+def _is_indicator(values: list[str] | None) -> bool:
+    return bool(values) and all(_direction_word(v) for v in values)
+
+
+def _is_amounts(values: list[str] | None) -> bool:
+    return bool(values) and all(parse_amount(v) is not None and parse_date(v) is None for v in values)
+
+
+def repair_mapping(m: dict, header: list[str], data_rows: list[list[str]]) -> tuple[dict, list[str]]:
+    """Corrects the few role mix-ups small models make, only where the table's own data proves the right reading. Nothing is
+    chosen that the model did not name: the same columns get the roles their values show. Whatever is still wrong after
+    this is reported by mapping_problems and sent back to the model; the running-balance checks verify the final result."""
+    m, notes = dict(m), []
+    vals = {k: _column_values(header, data_rows, m.get(k)) for k in ("debit_column", "credit_column", "amount_column", "direction_column")}
+    # 1. A column of Dr/Cr words named as an amount column is the direction indicator.
+    for key in ("debit_column", "credit_column", "amount_column"):
+        if _is_indicator(vals[key]) and (not m.get("direction_column") or column_index(header, m["direction_column"]) == column_index(header, m[key])):
+            notes.append(f"'{m[key]}' holds Dr/Cr words: used as the direction column, not as {key}")
+            m["direction_column"], vals["direction_column"], m[key], vals[key] = m[key], vals[key], None, None
+    # 2. With a real Dr/Cr column, the single column of amounts the model named is the amount column.
+    if _is_indicator(vals["direction_column"]) and not m.get("amount_column"):
+        named = [k for k in ("debit_column", "credit_column") if _is_amounts(vals[k])]
+        if len(named) == 1 and not any(m.get(k) for k in ("debit_column", "credit_column") if k not in named):
+            notes.append(f"'{m[named[0]]}' with Dr/Cr column '{m['direction_column']}': used as the amount column")
+            m["amount_column"], m[named[0]] = m[named[0]], None
+            m["amount_sign_convention"] = "indicator_column"
+    # 3. A lone debit or credit column holding both negative and positive amounts is one signed amount column.
+    if not m.get("amount_column") and not _is_indicator(vals["direction_column"]):
+        for key, other in (("debit_column", "credit_column"), ("credit_column", "debit_column")):
+            amounts = [parse_amount(v) for v in (vals[key] or [])]
+            if (m.get(key) and not m.get(other) and amounts and all(amounts)
+                    and any(a.negative for a in amounts) and any(not a.negative and a.value != 0 for a in amounts)):
+                notes.append(f"'{m[key]}' holds signed amounts: used as the amount column")
+                m["amount_column"], m[key] = m[key], None
+                if m.get("amount_sign_convention") not in ("negative_is_debit", "positive_is_debit"):
+                    m["amount_sign_convention"] = "negative_is_debit"  # rows are re-checked against the running balance
+                break
+    # 4. Only one of debit/credit named, but dated rows leave it empty: if exactly one unnamed column holds an amount on
+    #    precisely those rows (and nowhere else), it is the other side of a debit/credit pair.
+    if not m.get("amount_column") and not _is_indicator(vals["direction_column"]):
+        for key, other in (("debit_column", "credit_column"), ("credit_column", "debit_column")):
+            if not m.get(key) or m.get(other):
+                continue
+            gaps = _uncovered_rows(m, header, data_rows, key)
+            if not gaps:
+                continue
+            mapped = {column_index(header, m.get(k)) for k in _MAPPED_COLUMNS if m.get(k)}
+            mapped |= {column_index(header, c) for c in (m.get("description_columns") or [])}
+            fits = []
+            for i, h in enumerate(header):
+                if not h.strip() or i in mapped:
+                    continue
+                filled = {n for n, r in enumerate(data_rows) if i < len(r) and r[i].strip()}
+                if filled == set(gaps) and all(parse_amount(data_rows[n][i]) is not None and parse_date(data_rows[n][i]) is None
+                                               for n in filled):
+                    fits.append(h)
+            if len(fits) == 1:
+                notes.append(f"'{fits[0]}' holds the amounts of exactly the rows '{m[key]}' leaves empty: used as {other}")
+                m[other] = fits[0]
+                m["amount_sign_convention"] = "separate_columns"
+            break
+    return m, notes
+
+
+def _uncovered_rows(m: dict, header: list[str], data_rows: list[list[str]], key: str) -> list[int]:
+    """Indexes of data rows that have a valid date but nothing in the `key` money column."""
+    d, a = column_index(header, m.get("date_column")), column_index(header, m.get(key))
+    if d is None or a is None:
+        return []
+    return [n for n, r in enumerate(data_rows)
+            if d < len(r) and parse_date(r[d]) is not None and not (a < len(r) and parse_amount(r[a]) is not None)
+            and any(parse_amount(c) is not None and parse_date(c) is None
+                    for j, c in enumerate(r) if j not in (d, a, column_index(header, m.get("balance_column"))) and c.strip())]
+
+
 def mapping_problems(m: dict, header: list[str], data_rows: list[list[str]], *, need_amount: bool = True) -> list[str]:
     """Checks a column-mapping answer against the actual table. The model only names columns; these checks verify that
     the named columns exist and that the data in them behaves as the named role requires. Each message tells the model
@@ -208,6 +290,11 @@ def mapping_problems(m: dict, header: list[str], data_rows: list[list[str]], *, 
         if words and all(words):
             problems.append(f"{key} '{m.get(key)}' holds debit/credit indicator words, not amounts: it is direction_column")
     for key, other in (("debit_column", "credit_column"), ("credit_column", "debit_column")):
+        if idx.get(key) is not None and idx.get(other) is None and idx.get("amount_column") is None and idx.get("direction_column") is None:
+            gaps = _uncovered_rows(m, header, data_rows, key)
+            if gaps:
+                problems.append(f"{len(gaps)} dated row(s) have nothing in {key} '{m.get(key)}' but hold an amount in another "
+                                f"column: those amounts would be lost; name that column as {other}")
         if idx.get(key) is not None and idx.get(other) is None and idx.get("amount_column") is None:
             vals = amounts(idx[key])
             if any(a.negative for a in vals) and any(not a.negative and a.value != 0 for a in vals):
@@ -338,7 +425,8 @@ def _understand_table(pm, seg: SegmentResult, segment: Segment, known_layouts: d
     misfits: list[str] = []
 
     def check(answer: dict) -> None:
-        problems = mapping_problems(answer, header_row.cells, check_rows, need_amount=need_amount)
+        problems = mapping_problems(repair_mapping(answer, header_row.cells, check_rows)[0], header_row.cells, check_rows,
+                                    need_amount=need_amount)
         if problems:
             misfits[:] = problems
             raise SchemaViolation("The column mapping does not fit the table: " + "; ".join(problems))
@@ -355,7 +443,8 @@ def _understand_table(pm, seg: SegmentResult, segment: Segment, known_layouts: d
         seg.status, seg.failure = "failed", "The model's column mapping did not fit the table after retries: " + "; ".join(misfits)[:400]
         return []
     seg.track(cm)
-    m = cm.data.model_dump()
+    m, repairs = repair_mapping(cm.data.model_dump(), header_row.cells, check_rows)
+    seg.warnings.extend(f"Column roles corrected from the data: {n}" for n in repairs)
     # JSON/XML skip the structure step: a record list is a transaction table only if it has a date and an amount
     # column (e.g. a <Holders> list is not), decided deterministically from the mapping.
     has_txn_columns = bool(m.get("date_column") and (m.get("amount_column") or m.get("debit_column") or m.get("credit_column")))
@@ -631,6 +720,14 @@ def understand_segment(pm, segment: Segment, file_name: str, *, chunk_size: int 
         seg.status = "needs_review"
         seg.failure = (f"The running balance shows the opposite direction for {len(contradicted)} transaction(s) "
                        f"(rows {', '.join(str(r) for r in contradicted[:10])}): debits and credits were probably read from the wrong columns")
+    elif any("discontinuit" in w for w in chain_warnings) and (
+            unread := seg.errors + [s for s in seg.skipped if s.get("reason") == "no amount"]):
+        # Dated rows that were not read, plus a broken running balance: those rows are very likely real transactions
+        # (e.g. a deposit column the mapping missed), so the statement is incomplete and must not be finalised as whole.
+        seg.status = "needs_review"
+        seg.failure = (f"{len(unread)} dated row(s) could not be read (rows "
+                       f"{', '.join(str(e.get('row_number')) for e in unread[:10])}) and the running balance has gaps: "
+                       f"the statement is probably missing transactions")
     return seg
 
 

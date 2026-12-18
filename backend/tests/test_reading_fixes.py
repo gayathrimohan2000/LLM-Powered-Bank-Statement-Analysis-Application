@@ -14,7 +14,9 @@ from app.services.extraction.parsers import extract_document
 from app.services.llm.client import SchemaViolation
 from app.services.llm.prompt_manager import PromptManager
 from app.services.normalization import choose_date_format, hint_to_strptime, parse_date
-from app.services.understanding import check_printed_balances, direction_contradictions, mapping_problems, understand_segment
+from app.services.understanding import (
+    check_printed_balances, direction_contradictions, mapping_problems, repair_mapping, understand_segment,
+)
 from tests.fake_llm import FakeLLM
 
 # ------------------------------------------------------------------ dates
@@ -82,6 +84,45 @@ def test_indicator_column_named_as_amount_gets_data_facts_back():
 def test_amount_named_as_debit_next_to_a_dr_cr_column_is_rejected():
     bad = _m(date_column="Value Date", description_columns=["Description"], debit_column="Amount", direction_column="Dr/Cr")
     assert any("amounts are in one column" in p for p in mapping_problems(bad, DRCR_HEADER, DRCR_ROWS))
+
+
+@pytest.mark.parametrize("answer", [
+    {"debit_column": "Amount", "direction_column": "Dr/Cr"},                          # amount named as debit
+    {"debit_column": "Dr/Cr", "amount_column": "Amount", "direction_column": "Dr/Cr"},  # indicator named as debit
+    {"credit_column": "Dr/Cr", "amount_column": "Amount"},                             # indicator named as credit, no direction
+])
+def test_role_mix_ups_proven_by_the_data_are_repaired(answer):
+    fixed, notes = repair_mapping(_m(date_column="Value Date", description_columns=["Description"], **answer), DRCR_HEADER, DRCR_ROWS)
+    assert notes and fixed["amount_column"] == "Amount" and fixed["direction_column"] == "Dr/Cr"
+    assert fixed["debit_column"] is None and fixed["credit_column"] is None
+    assert mapping_problems(fixed, DRCR_HEADER, DRCR_ROWS) == []
+
+
+def test_signed_column_named_as_debit_is_repaired():
+    fixed, notes = repair_mapping(_m(date_column="Transaction Date", description_columns=["Particulars"], debit_column="Signed Amount"),
+                                  SIGNED_HEADER, SIGNED_ROWS)
+    assert notes and fixed["amount_column"] == "Signed Amount" and fixed["amount_sign_convention"] == "negative_is_debit"
+
+
+PAIR_HEADER = ["Posting Date", "Transaction Details", "Deposit Amount", "Withdrawal Amount", "Available Balance", "UTR"]
+PAIR_ROWS = [["02-04-2024", "UPI SCHOOL FEES", "", "10,000.00", "150,000.00", "T-002"],
+             ["01-04-2024", "NEFT SALARY", "80,000.00", "", "160,000.00", "T-001"],
+             ["31-03-2024", "Opening balance", "", "", "80,000.00", ""]]
+
+
+def test_missing_deposit_column_is_never_silently_dropped():
+    only_debit = _m(date_column="Posting Date", description_columns=["Transaction Details"], debit_column="Withdrawal Amount",
+                    balance_column="Available Balance", reference_column="UTR")
+    assert any("would be lost" in p for p in mapping_problems(only_debit, PAIR_HEADER, PAIR_ROWS))
+    fixed, notes = repair_mapping(only_debit, PAIR_HEADER, PAIR_ROWS)
+    assert fixed["credit_column"] == "Deposit Amount" and notes  # the opening-balance row (balance only) is not a gap
+    assert mapping_problems(fixed, PAIR_HEADER, PAIR_ROWS) == []
+
+
+def test_nothing_is_invented_when_the_model_named_no_amount_column():
+    fixed, notes = repair_mapping(_m(date_column="Value Date", description_columns=["Description"], direction_column="Dr/Cr"),
+                                  DRCR_HEADER, DRCR_ROWS)
+    assert fixed["amount_column"] is None and not notes  # left for the model to answer again
 
 
 def test_running_balance_proves_a_wrong_direction():
@@ -165,3 +206,15 @@ def test_details_repeated_on_every_row_are_shown_to_the_details_step():
     llm.overrides["personal_information"] = capture
     understand_segment(PromptManager(llm, log_calls=False), extract_document("p.csv", csv).segments[0], "p.csv")
     assert any("Account No: 990000000003" in line and "Customer Name: Test Person" in line for line in seen["lines"])
+
+
+def test_skipped_rows_with_a_broken_balance_go_to_review():
+    # The 02-Apr row has no amount anywhere, yet its balance jumped: a transaction is missing, so nothing is finalised.
+    csv = ("Txn Date,Narration,Withdrawal Amt,Closing Balance\n"
+           "01-04-2024,UPI GROCERY,1000.00,9000.00\n"
+           "02-04-2024,NEFT SALARY,,59000.00\n"
+           "03-04-2024,UPI FUEL,2000.00,57000.00\n"
+           "04-04-2024,UPI RENT,5000.00,52000.00\n"
+           "05-04-2024,UPI FOOD,500.00,51500.00\n").encode()
+    seg = understand_segment(PromptManager(FakeLLM(), log_calls=False), extract_document("a.csv", csv).segments[0], "a.csv")
+    assert seg.status == "needs_review" and "missing transactions" in seg.failure

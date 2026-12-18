@@ -310,6 +310,28 @@ def _ocr_page(page) -> tuple[list[str], float]:
     return ordered, (sum(confs) / len(confs) if confs else 0.0)
 
 
+def unlock_pdf(data: bytes, password: str | None) -> bytes:
+    """Return the PDF without its open password, or ``data`` itself when it has none.
+
+    Raises ``password_required`` / ``wrong_password``. Done at upload so the password is never stored:
+    only the unlocked copy is kept (encrypted at rest like every upload)."""
+    import fitz  # PyMuPDF
+    try:
+        doc = fitz.open(stream=data, filetype="pdf")
+    except Exception as exc:
+        raise ExtractionError("corrupted_file", f"Unable to open PDF: {str(exc)[:200]}")
+    try:
+        if not doc.needs_pass:
+            return data
+        if not password:
+            raise ExtractionError("password_required", "This PDF is password protected. Enter its password to upload it.")
+        if not doc.authenticate(password):
+            raise ExtractionError("wrong_password", "Incorrect password for this PDF. Check it and try again.")
+        return doc.tobytes(encryption=fitz.PDF_ENCRYPT_NONE, garbage=1)
+    finally:
+        doc.close()
+
+
 def parse_pdf(data: bytes, password: str | None = None) -> ExtractedDocument:
     import fitz  # PyMuPDF
     try:

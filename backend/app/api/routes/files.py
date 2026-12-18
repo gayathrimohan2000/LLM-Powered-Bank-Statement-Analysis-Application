@@ -18,7 +18,7 @@ from app.models import (
 from app.schemas.api import BatchOut, FileOut, FileStatusOut, FolderUploadOut, JobOut, Page, SegmentStatus, UploadResult
 from app.services import audit, deletion, storage
 from app.services.extraction.document import ExtractionError
-from app.services.extraction.parsers import detect_file_type
+from app.services.extraction.parsers import detect_file_type, unlock_pdf
 from app.services.ingestion import staging_entities
 from app.workers.tasks import create_job, enqueue
 
@@ -71,8 +71,12 @@ def _lock_case_uploads(db: Session, case_id) -> None:
     db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"upload:{case_id}"})
 
 
-def _store_one(db: Session, ctx: CaseContext, batch: UploadBatch, name: str, rel: str | None, data: bytes, folder_mode: bool) -> UploadResult:
-    """Duplicate detection is by (case, SHA-256): files of other cases are never consulted."""
+def _store_one(db: Session, ctx: CaseContext, batch: UploadBatch, name: str, rel: str | None, data: bytes, folder_mode: bool,
+               password: str | None = None) -> UploadResult:
+    """Duplicate detection is by (case, SHA-256 of the file as uploaded): files of other cases are never consulted.
+
+    A password-protected PDF is unlocked here with ``password`` and only the unlocked copy is stored; without the
+    right password it is not stored and the result asks for it (outcome ``needs_password``)."""
     try:
         ftype = detect_file_type(name, data)
     except ExtractionError as exc:
@@ -106,6 +110,14 @@ def _store_one(db: Session, ctx: CaseContext, batch: UploadBatch, name: str, rel
         previous = db.scalar(select(UploadedFile).where(UploadedFile.case_id == ctx.case_id, UploadedFile.relative_path == rel,
                                                         UploadedFile.file_hash != digest, UploadedFile.processing_status != "duplicate")
                              .order_by(UploadedFile.uploaded_at.desc()))
+    if ftype == "pdf":
+        try:
+            data = unlock_pdf(data, password)
+        except ExtractionError as exc:
+            batch.rejected_files += 1
+            needs = exc.code in ("password_required", "wrong_password")
+            return UploadResult(file_name=name, relative_path=rel, accepted=False, error=exc.message,
+                                outcome="needs_password" if needs else "rejected")
     outcome = "modified" if previous else "new"
     path = storage.save(ctx.workspace_id, file_id, data)
     f = UploadedFile(file_id=file_id, workspace_id=ctx.workspace_id, case_id=ctx.case_id, batch_id=batch.batch_id, file_name=name,
@@ -142,7 +154,9 @@ def _require_open(ctx: CaseContext) -> None:
 
 @router.post("/upload", response_model=list[UploadResult], status_code=status.HTTP_201_CREATED,
              summary="Upload one or more statements into the selected case; each file is validated and processed independently")
-async def upload(files: list[UploadFile] = File(...), ctx: CaseContext = Depends(require_case("upload")), db: Session = Depends(get_db)):
+async def upload(files: list[UploadFile] = File(...),
+                 password: str | None = Form(None, max_length=256, description="Open password for protected PDFs; never stored"),
+                 ctx: CaseContext = Depends(require_case("upload")), db: Session = Depends(get_db)):
     _require_open(ctx)
     s = get_settings()
     if len(files) > s.max_files_per_upload:
@@ -158,7 +172,7 @@ async def upload(files: list[UploadFile] = File(...), ctx: CaseContext = Depends
             batch.rejected_files += 1
             results.append(UploadResult(file_name=name, accepted=False, error=f"File exceeds {s.max_upload_mb} MB", outcome="rejected"))
             continue
-        results.append(_store_one(db, ctx, batch, name, None, data, folder_mode=False))
+        results.append(_store_one(db, ctx, batch, name, None, data, folder_mode=False, password=password))
     db.commit()
     return results
 
@@ -168,6 +182,7 @@ async def upload(files: list[UploadFile] = File(...), ctx: CaseContext = Depends
 async def upload_folder(files: list[UploadFile] = File(..., description="Each file's filename is its path inside the folder"),
                         folder_name: str | None = Form(None, max_length=255),
                         batch_id: uuid.UUID | None = Form(None, description="Continue a folder upload sent in several requests"),
+                        password: str | None = Form(None, max_length=256, description="Open password for protected PDFs; never stored"),
                         ctx: CaseContext = Depends(require_case("upload")), db: Session = Depends(get_db)):
     _require_open(ctx)
     s = get_settings()
@@ -199,7 +214,7 @@ async def upload_folder(files: list[UploadFile] = File(..., description="Each fi
             results.append(UploadResult(file_name=name, relative_path=rel, accepted=False, outcome="rejected",
                                         error=f"File exceeds {s.max_upload_mb} MB"))
             continue
-        results.append(_store_one(db, ctx, batch, name, rel, data, folder_mode=True))
+        results.append(_store_one(db, ctx, batch, name, rel, data, folder_mode=True, password=password))
     db.commit()
     db.refresh(batch)
     return FolderUploadOut(batch=BatchOut.model_validate(batch), results=results)
@@ -284,21 +299,42 @@ def retry(file_id: uuid.UUID, ctx: WorkspaceContext = Depends(require_case("uplo
     return JobOut.model_validate(job)
 
 
-@router.post("/{file_id}/cancel", response_model=list[JobOut])
-def cancel(file_id: uuid.UUID, ctx: WorkspaceContext = Depends(require_case("upload")), db: Session = Depends(get_db)):
-    get_in_workspace(db, UploadedFile, file_id, ctx.workspace_id)
+ACTIVE_FILE_STATUS = ("uploaded", "queued", "extracting", "understanding", "validating", "finalizing", "classifying")
+
+
+def stop_file_jobs(db: Session, f: UploadedFile) -> list[ProcessingJob]:
+    """Stop a file's queued and running jobs now.
+
+    The job is marked cancelled at once (a redelivered or late task then does nothing) and its Celery task is revoked;
+    a running one is terminated, so a long AI call does not have to finish first. Data already finalised is kept."""
+    from datetime import datetime, timezone
     from app.workers.celery_app import celery_app
-    jobs = list(db.scalars(select(ProcessingJob).where(ProcessingJob.file_id == file_id, ProcessingJob.job_status.in_(("queued", "running")))))
+    jobs = list(db.scalars(select(ProcessingJob).where(ProcessingJob.file_id == f.file_id,
+                                                       ProcessingJob.job_status.in_(("queued", "running")))))
     for j in jobs:
+        running = j.job_status == "running"
         j.cancel_requested = True
-        if j.job_status == "queued":
-            j.job_status = "cancelled"
-            if j.celery_task_id:
-                try:
-                    celery_app.control.revoke(j.celery_task_id)
-                except Exception:  # noqa: BLE001
-                    pass
-    audit.log_ctx(db, ctx, "file.cancel", entity_type="file", entity_id=file_id)
+        j.job_status, j.completed_at, j.progress_message = "cancelled", datetime.now(timezone.utc), "Stopped by user"
+        if j.celery_task_id:
+            try:
+                celery_app.control.revoke(j.celery_task_id, terminate=running, signal="SIGTERM")
+            except Exception as exc:  # noqa: BLE001 — the job is already marked cancelled; the worker checks that too
+                log.warning("could not revoke task %s: %s", j.celery_task_id, exc)
+    if f.processing_status in ACTIVE_FILE_STATUS:
+        categorising = any(j.job_type == "classification" for j in jobs) and db.scalar(
+            select(func.count()).select_from(BankStatement).where(BankStatement.file_id == f.file_id))
+        if categorising:  # transactions were already read: keep them, categorisation is just incomplete
+            f.processing_status, f.status_message = "partial", "Categorisation stopped by user; retry to finish it"
+        else:
+            f.processing_status, f.status_message = "cancelled", "Stopped by user; retry to process it again"
+    return jobs
+
+
+@router.post("/{file_id}/cancel", response_model=list[JobOut], summary="Stop processing this file now")
+def cancel(file_id: uuid.UUID, ctx: WorkspaceContext = Depends(require_case("upload")), db: Session = Depends(get_db)):
+    f = get_in_workspace(db, UploadedFile, file_id, ctx.workspace_id)
+    jobs = stop_file_jobs(db, f)
+    audit.log_ctx(db, ctx, "file.cancel", entity_type="file", entity_id=file_id, after={"jobs": len(jobs)})
     db.commit()
     return [JobOut.model_validate(j) for j in jobs]
 
@@ -306,8 +342,8 @@ def cancel(file_id: uuid.UUID, ctx: WorkspaceContext = Depends(require_case("upl
 @router.delete("/{file_id}", summary="Delete a file and its statements; transactions also proven by other statements are kept")
 def delete(file_id: uuid.UUID, ctx: WorkspaceContext = Depends(require_case("delete_data")), db: Session = Depends(get_db)):
     f = get_in_workspace(db, UploadedFile, file_id, ctx.workspace_id)
-    if db.scalar(select(ProcessingJob).where(ProcessingJob.file_id == file_id, ProcessingJob.job_status == "running")):
-        raise HTTPException(409, "Cancel the running job before deleting")
+    stop_file_jobs(db, f)  # deleting a file that is still being processed stops it first
+    db.commit()
     for dup in db.scalars(select(UploadedFile).where(UploadedFile.duplicate_of_file_id == file_id)):
         dup.duplicate_of_file_id = None
     name = f.file_name
